@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"lazypass/internal/vault"
 )
@@ -155,8 +157,12 @@ func TestBrowsingUsesMetadataCacheWithoutPasswords(t *testing.T) {
 	if r.calls != calls {
 		t.Fatalf("browsing launched %d additional commands", r.calls-calls)
 	}
-	if p.metadata == nil || p.metadata.items[0].Login.Password != "" {
-		t.Fatal("metadata cache contains passwords")
+	if p.metadata == nil || len(p.metadata.items) != 1 {
+		t.Fatal("missing item metadata")
+	}
+	data, err := json.Marshal(p.metadata.items)
+	if err != nil || strings.Contains(string(data), `"login"`) || strings.Contains(string(data), `"notes"`) {
+		t.Fatal("metadata includes private fields")
 	}
 	p.Lock()
 	if p.metadata != nil {
@@ -207,5 +213,36 @@ func TestDuplicateNamesRejectAmbiguousOperation(t *testing.T) {
 	s := snapshot{items: []item{{ID: "one", Name: "same"}, {ID: "two", Name: "same"}}}
 	if _, err := s.resolve(vault.Path{"same"}); err != vault.ErrConflict {
 		t.Fatal("ambiguous item resolved")
+	}
+}
+
+func TestBusyBrowserKeepsAuthenticatorHintsAndRejectsWrongScope(t *testing.T) {
+	p := New("", "", nil, nil)
+	p.browser.Store(&snapshot{objectScope: "a", items: []item{{ID: "one", Name: "login", Type: 1}}, authenticatorPeriods: map[string]time.Duration{"one": time.Minute}})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	path := vault.Path{"Folders", noFolderID}
+	nodes, err := p.List(t.Context(), path)
+	if err != nil || len(nodes) != 1 || !nodes[0].HasAuthenticator {
+		t.Error("busy browser lost authenticator availability")
+	}
+	if _, err := p.List(vault.WithExpectedScope(t.Context(), "b"), path); !errors.Is(err, vault.ErrConflict) {
+		t.Error("busy browser served another scope")
+	}
+}
+
+func BenchmarkListFolder2000(b *testing.B) {
+	s := snapshot{}
+	for i := range 2000 {
+		id := strconv.Itoa(i)
+		s.items = append(s.items, item{ID: id, Name: id, Type: 1})
+	}
+	p := New("", "", nil, nil)
+	p.metadata = &s
+	path := vault.Path{"Folders", noFolderID}
+	for b.Loop() {
+		if _, err := p.List(b.Context(), path); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

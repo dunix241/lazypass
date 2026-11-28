@@ -109,7 +109,7 @@ func (s *StoreForm) Draw(screen tcell.Screen, frame shared.Frame) {
 		}
 		hint := "<tab> field"
 		if fields[s.field].key == "authenticator" {
-			hint += "  •  F2 import  •  F3 show QR"
+			hint += "  •  <f2> import  •  <f3> show QR"
 		}
 		if fields[s.field].multiline {
 			hint += "  •  <ctrl-n> newline"

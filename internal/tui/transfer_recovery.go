@@ -6,7 +6,6 @@ import (
 	"lazypass/internal/task"
 	"lazypass/internal/tui/notification"
 	"lazypass/internal/tui/shared"
-	"lazypass/internal/vault"
 	"time"
 )
 
@@ -16,15 +15,14 @@ func (s *screen) transferRecoveryTask() task.Task {
 			if s.recoveryBusy || s.overlay != noOverlay || s.unlock != nil || s.vault.IsTransferActive() {
 				return
 			}
-			active := s.vaults[s.vaultIndex].Service.Provider
-			provider, ok := active.(vault.TransferRecoveryProvider)
-			if !ok {
+			service := s.vaults[s.vaultIndex].Service
+			if !service.SupportsTransferRecovery() {
 				return
 			}
 			s.recoveryBusy = true
 			activation := s.vaultActivation
-			s.operationRunner(active)(func(ctx context.Context) error {
-				result, err := provider.RecoverTransfers(vault.WithoutPrompt(ctx))
+			s.operationRunner(service.Provider)(func(ctx context.Context) error {
+				result, err := service.RecoverTransfers(ctx)
 				s.dispatch(ctx, func() {
 					if activation != s.vaultActivation {
 						return

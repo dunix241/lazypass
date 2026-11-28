@@ -18,7 +18,7 @@ func (s *View) refreshProvider() {
 	s.progress("Refreshing…")
 	provider := s.vault
 	s.deps.RunOperation.Execute(s.deps.RunPrompted, func(ctx context.Context) error {
-		if provider.Provider != nil && provider.Provider.Capabilities().Sync {
+		if provider.Operations().Sync {
 			_, err := provider.Sync(ctx)
 			return err
 		}

@@ -12,6 +12,7 @@ import (
 type TypeCache struct {
 	mu    sync.RWMutex
 	types map[string]vault.EntryType
+	paths map[string]string
 }
 
 func (c *TypeCache) forget(node vault.Node) {
@@ -22,12 +23,28 @@ func (c *TypeCache) forget(node vault.Node) {
 	defer c.mu.Unlock()
 	path := node.Path.String()
 	if node.Kind == vault.EntryNode {
-		delete(c.types, path)
+		key := vault.NodeIdentity(node)
+		if known, ok := c.paths[path]; ok && node.ObjectID == "" {
+			key = known
+		}
+		delete(c.types, key)
+		for location, identity := range c.paths {
+			if identity == key {
+				delete(c.paths, location)
+			}
+		}
 		return
 	}
+	// Remote container descendants can have independent IDs and browser paths.
 	for key := range c.types {
-		if strings.HasPrefix(key, path+"/") {
+		if vault.IsNativeItemIdentity(key) {
 			delete(c.types, key)
+		}
+	}
+	for location, key := range c.paths {
+		if vault.IsNativeItemIdentity(key) || strings.HasPrefix(location, path+"/") {
+			delete(c.types, key)
+			delete(c.paths, location)
 		}
 	}
 }
@@ -40,8 +57,11 @@ func (c *TypeCache) remember(entry vault.Entry) {
 	defer c.mu.Unlock()
 	if c.types == nil {
 		c.types = make(map[string]vault.EntryType)
+		c.paths = make(map[string]string)
 	}
-	c.types[entry.Path.String()] = entry.Type
+	key := vault.NodeIdentity(vault.Node{Path: entry.Path, Kind: vault.EntryNode, ObjectID: entry.ObjectID, ObjectScope: entry.ObjectScope})
+	c.types[key] = entry.Type
+	c.paths[entry.Path.String()] = key
 }
 
 func (c *TypeCache) decorate(nodes []vault.Node) []vault.Node {
@@ -55,7 +75,7 @@ func (c *TypeCache) decorate(nodes []vault.Node) []vault.Node {
 		if nodes[i].Kind != vault.EntryNode || nodes[i].TypeKnown {
 			continue
 		}
-		if kind, ok := c.types[nodes[i].Path.String()]; ok {
+		if kind, ok := c.types[vault.NodeIdentity(nodes[i])]; ok {
 			nodes[i].EntryType = kind
 			nodes[i].TypeKnown = true
 		}
@@ -70,4 +90,5 @@ func (c *TypeCache) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.types = nil
+	c.paths = nil
 }

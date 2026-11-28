@@ -117,3 +117,32 @@ func TestUncertainCloneIsNotCreatedAgainOnRetry(t *testing.T) {
 		t.Fatal("uncertain creation duplicated")
 	}
 }
+
+type expiredCreateRunner struct{ fakeRunner }
+
+func (r *expiredCreateRunner) Run(ctx context.Context, args []string, in io.Reader, env []string) ([]byte, error) {
+	switch args[0] {
+	case "status":
+		return []byte(`{"status":"unlocked","userId":"account"}`), nil
+	case "create", "sync":
+		return []byte("invalid session"), errors.New("expired")
+	}
+	return r.fakeRunner.Run(ctx, args, in, env)
+}
+
+func TestExpiredCreatePreservesDurableIntent(t *testing.T) {
+	p := New(t.TempDir(), "", nil, &expiredCreateRunner{})
+	p.session = "fixture-session"
+	if err := p.cloneItem(t.Context(), "source", map[string]json.RawMessage{"name": json.RawMessage(`"fixture"`)}); err == nil || p.session != "" {
+		t.Fatal("expired create not reported or session retained")
+	}
+	restarted := New(p.DataDir, "", nil, nil)
+	if err := restarted.loadCloneJournal(transferAccount(p.Server, "account")); err != nil || len(restarted.cloneAttempts) != 1 {
+		t.Fatal("uncertain create lost its durable intent")
+	}
+	for _, attempt := range restarted.cloneAttempts {
+		if attempt.SourceID != "source" || attempt.Complete {
+			t.Fatal("pending create changed")
+		}
+	}
+}

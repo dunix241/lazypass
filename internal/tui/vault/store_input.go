@@ -3,11 +3,13 @@ package vault
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 
 	"lazypass/internal/debug"
 	"lazypass/internal/tui/shared"
 	"lazypass/internal/vault"
+	"lazypass/internal/vault/service"
 
 	"github.com/gdamore/tcell/v2"
 )
@@ -150,30 +152,15 @@ func (s *StoreForm) store() {
 		s.notify(shared.Warning, "Enter a valid vault destination")
 		return
 	}
-	password := s.value
-	entry := vault.Entry{Path: path, Password: password}
-	editing := s.editEntry != nil
-	if editing {
-		entry = *s.editEntry
-		entry.Password = password
-	}
-	entry.Username, entry.URL, entry.Notes = s.username, s.url, s.notes
-	entry.AuthenticatorChanged = entry.Authenticator != s.authenticator
-	entry.Authenticator = s.authenticator
-	entry.Type = s.entryType
-	if s.extraFields != nil {
-		entry.Fields = make(map[string]string, len(s.extraFields))
-		for key, value := range s.extraFields {
-			entry.Fields[key] = value
-		}
-	}
+	opened := s.editEntry
+	values := vault.Entry{Path: path, Type: s.entryType, Password: s.value, Username: s.username, URL: s.url, Notes: s.notes, Authenticator: s.authenticator, Fields: maps.Clone(s.extraFields)}
 	provider := s.deps.Service
 	s.progress("Saving…")
 	s.run(func(ctx context.Context) error {
-		if editing {
-			return provider.Store(ctx, entry)
+		if opened != nil {
+			return provider.Edit(ctx, *opened, service.ChangedFields(*opened, values))
 		}
-		return provider.Create(ctx, entry)
+		return provider.Create(ctx, values)
 	}, func(err error) {
 		var warning vault.SavedWarning
 		if errors.As(err, &warning) {

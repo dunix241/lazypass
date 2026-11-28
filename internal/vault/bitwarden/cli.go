@@ -51,6 +51,7 @@ type Provider struct {
 	Runner        Runner
 	mu            sync.RWMutex
 	session       string
+	accountScope  string
 	metadata      *snapshot
 	cloneAttempts map[[32]byte]*cloneAttempt
 	// Published snapshots are immutable; mutations invalidate metadata but retain
@@ -77,6 +78,10 @@ func (p *Provider) Capabilities() vault.Capabilities {
 func (p *Provider) Lock() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.clearSession()
+}
+
+func (p *Provider) clearSession() {
 	p.session = ""
 	p.cloneAttempts = nil
 	p.metadata = nil
@@ -109,8 +114,9 @@ func (p *Provider) run(ctx context.Context, args []string, input io.Reader, extr
 			classified = p.signedOut()
 		}
 		if errors.Is(classified, vault.ErrLocked) || errors.Is(classified, vault.ErrUninitialized) {
-			p.session = ""
-			p.metadata = nil
+			// A clone can still be recording an uncertain create. Keep its
+			// in-flight receipts until the journal write finishes under p.mu.
+			p.session, p.metadata = "", nil
 			p.browser.Store(nil)
 		}
 		return nil, classified
@@ -132,9 +138,30 @@ func (p *Provider) BrowserCacheIdentity(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if s.Status == "unauthenticated" || s.UserID == "" {
+		p.clearSession()
 		return "", p.signedOut()
 	}
-	return p.Server + "\x00" + s.UserID, nil
+	scope := transferAccount(p.Server, s.UserID)
+	p.bindAccount(scope)
+	return scope, nil
+}
+
+func (p *Provider) bindAccount(scope string) bool {
+	previous := p.accountScope
+	if previous == "" && p.metadata != nil {
+		previous = p.metadata.objectScope
+	}
+	if previous == "" {
+		if browser := p.browser.Load(); browser != nil {
+			previous = browser.objectScope
+		}
+	}
+	changed := previous != "" && previous != scope
+	if changed {
+		p.clearSession()
+	}
+	p.accountScope = scope
+	return changed
 }
 
 func (p *Provider) status(ctx context.Context) (status, error) {

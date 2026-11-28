@@ -11,12 +11,12 @@ import (
 
 type StoreDependencies struct {
 	Progress      func(string)
-	RunOperation  OperationRunner
+	RunOperation  shared.OperationRunner
 	Service       service.Service
 	Password      func() string
 	Notify        func(shared.Level, string)
 	Closed        func()
-	RunPrompted   PromptRunner
+	RunPrompted   shared.PromptRunner
 	Saved         func(vault.Path)
 	Reconcile     func(string)
 	LocationLabel func(vault.Path) string
@@ -148,12 +148,18 @@ func (s *StoreForm) Close() {
 }
 
 func (s *StoreForm) OpenEdit(path vault.Path) bool {
+	return s.OpenEditNode(vault.Node{Path: path, Kind: vault.EntryNode})
+}
+
+func (s *StoreForm) OpenEditNode(node vault.Node) bool {
+	path := append(vault.Path(nil), node.Path...)
+	node.Path = path
 	*s = StoreForm{deps: s.deps, open: true, manual: true, editingValue: true, loadingEntry: true, storePath: path.String(), suggestionGeneration: s.suggestionGeneration + 1}
 	var entry vault.Entry
 	provider := s.deps.Service
 	s.run(func(ctx context.Context) error {
 		var err error
-		entry, err = provider.Show(ctx, path)
+		entry, err = provider.ShowNode(ctx, node)
 		return err
 	}, func(err error) {
 		s.loadingEntry = false

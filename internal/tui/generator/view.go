@@ -23,6 +23,7 @@ const (
 )
 
 type Dependencies struct {
+	Run         shared.OperationRunner
 	Copy        func(string) error
 	SaveOptions func(generator.Options) error
 	Notify      func(shared.Level, string)
@@ -31,6 +32,9 @@ type Dependencies struct {
 }
 
 type View struct {
+	generation     uint64
+	generating     bool
+	copying        bool
 	cfg            generator.Options
 	password       string
 	bits           float64
@@ -55,6 +59,8 @@ func (s *View) notify(level shared.Level, message string) {
 }
 func (s *View) save() {
 	if s.deps.SaveOptions != nil {
-		_ = s.deps.SaveOptions(s.cfg)
+		if err := s.deps.SaveOptions(s.cfg); err != nil {
+			s.notify(shared.Warning, "Could not save generator options")
+		}
 	}
 }

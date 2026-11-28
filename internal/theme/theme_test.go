@@ -56,6 +56,13 @@ func TestCustomThemeLifecycle(t *testing.T) {
 	if err := Save("my-theme", palette); err != nil {
 		t.Fatalf("save: %v", err)
 	}
+	other, err := Load("mono")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Create("my-theme", other); !os.IsExist(err) {
+		t.Fatal("create replaced existing palette")
+	}
 	dir, err := Dir()
 	if err != nil {
 		t.Fatal(err)

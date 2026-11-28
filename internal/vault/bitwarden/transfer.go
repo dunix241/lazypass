@@ -91,6 +91,12 @@ func (p *Provider) CheckTransfer(ctx context.Context, source, destination vault.
 		return err
 	}
 	entry, _, err := s.checkTransfer(source, destination, name, move)
+	if err == nil {
+		err = vault.CheckExpectedScope(ctx, s.objectScope)
+	}
+	if err == nil {
+		err = vault.CheckExpectedObject(ctx, entry.ID)
+	}
 	if err != nil || move {
 		return err
 	}
@@ -131,6 +137,12 @@ func (p *Provider) Transfer(ctx context.Context, source, destination vault.Path,
 	}
 	entry, target, err := s.checkTransfer(source, destination, name, move)
 	if err != nil {
+		return err
+	}
+	if err := vault.CheckExpectedObject(ctx, entry.ID); err != nil {
+		return err
+	}
+	if err := vault.CheckExpectedScope(ctx, s.objectScope); err != nil {
 		return err
 	}
 	if move && target.collection.ID != "" {

@@ -7,6 +7,12 @@ import (
 )
 
 func (s *Panel) HandleKey(event *tcell.EventKey) {
+	if s.busy {
+		if len(s.names) == 0 && (event.Key() == tcell.KeyEscape || event.Key() == tcell.KeyRune && event.Rune() == 'q') {
+			s.Close()
+		}
+		return
+	}
 	if s.mode == themePicker && !s.filtering && event.Key() == tcell.KeyRune && event.Rune() == 'q' {
 		s.setPalette(s.original)
 		s.Close()

@@ -48,6 +48,29 @@ func TestCorruptCacheRecoversOnSave(t *testing.T) {
 	}
 }
 
+func TestAuthenticatorHintFollowsCapturedItem(t *testing.T) {
+	s := &Store{Path: filepath.Join(t.TempDir(), "cache.json")}
+	original := vault.Node{Kind: vault.EntryNode, Path: vault.Path{"old"}, ObjectID: "first", ObjectScope: "account"}
+	alias, replacement, otherAccount := original, original, original
+	alias.Path = vault.Path{"alias"}
+	replacement.ObjectID = "second"
+	otherAccount.ObjectScope = "other"
+	if err := s.Save(nil, []vault.Node{alias, replacement, otherAccount}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkAuthenticator(original, true); err != nil {
+		t.Fatal(err)
+	}
+	locations, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := locations[vault.Path(nil).String()]
+	if len(nodes) != 3 || !nodes[0].HasAuthenticator || nodes[1].HasAuthenticator || nodes[2].HasAuthenticator {
+		t.Fatalf("incorrect presence hints: %+v", nodes)
+	}
+}
+
 func TestCacheScopeSeparatesAccounts(t *testing.T) {
 	base := &Store{Path: filepath.Join(t.TempDir(), "base.json")}
 	a, b := base.Scoped("server/account-a"), base.Scoped("server/account-b")

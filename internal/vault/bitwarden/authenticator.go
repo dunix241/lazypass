@@ -13,9 +13,6 @@ import (
 type loginAccess struct {
 	Edit         *bool `json:"edit"`
 	ViewPassword *bool `json:"viewPassword"`
-	Login        struct {
-		TOTP *string `json:"totp"`
-	} `json:"login"`
 }
 
 func (a loginAccess) unavailable() bool {
@@ -64,6 +61,12 @@ func (p *Provider) AuthenticatorCode(ctx context.Context, path vault.Path) (stri
 	}
 	if item.Type != 1 {
 		return "", vault.ErrUnsupported
+	}
+	if err := vault.CheckExpectedObject(ctx, item.ID); err != nil {
+		return "", err
+	}
+	if err := vault.CheckExpectedScope(ctx, s.objectScope); err != nil {
+		return "", err
 	}
 	output, err := reader.run(ctx, []string{"get", "totp", item.ID}, nil)
 	defer clear(output)

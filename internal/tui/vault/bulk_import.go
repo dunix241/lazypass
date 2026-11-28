@@ -296,16 +296,37 @@ func (s *StoreForm) executeBulk() {
 		cancel()
 		b.cancel = nil
 		for i, index := range indexes {
-			b.rows[index].status = results[i].Status
-			b.rows[index].created = results[i].Created
-			b.rows[index].uncertain = results[i].Uncertain
-			if results[i].Created || results[i].Uncertain {
+			result := service.ImportNotAttempted
+			if i < len(results) {
+				result = results[i]
+			}
+			b.rows[index].status = importStatus(result)
+			b.rows[index].created = result.Created()
+			b.rows[index].uncertain = result == service.ImportUncertain
+			if result.Created() || result == service.ImportUncertain {
 				b.rows[index].selected = false
 			}
-			b.changed = b.changed || results[i].Created
+			b.changed = b.changed || result.Created()
 		}
 		b.phase = "results"
 	})
+}
+
+func importStatus(result service.ImportResult) string {
+	switch result {
+	case service.ImportNotAttempted:
+		return "Canceled; not attempted"
+	case service.ImportCreated:
+		return "Imported"
+	case service.ImportSavedWarning:
+		return "Imported; refresh warning"
+	case service.ImportConflict:
+		return "Name already exists; not imported"
+	case service.ImportUnavailable:
+		return "Destination unavailable; not imported"
+	default:
+		return "Create failed; review destination before retry"
+	}
 }
 
 func (s *StoreForm) drawBulk(screen tcell.Screen, frame shared.Frame) {

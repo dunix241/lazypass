@@ -78,7 +78,8 @@ func (s *View) drawBrowserRow(screen tcell.Screen, frame shared.Frame, r shared.
 		labelWidth = chip.X - r.X - 3
 	}
 	background := frame.Palette.Surface
-	marked := s.marks[markID(node)]
+	id := markID(node)
+	marked := s.marks[id]
 	if marked {
 		background = frame.Palette.Border
 		style := tcell.StyleDefault.Background(background)
@@ -87,11 +88,12 @@ func (s *View) drawBrowserRow(screen tcell.Screen, frame shared.Frame, r shared.
 		}
 	}
 	style := tcell.StyleDefault.Foreground(nodeColor(node, frame.Palette)).Background(background)
-	if s.stagedCut(node) {
+	staged := s.transfer.stagedIDs[id]
+	if s.transfer.move && staged {
 		style = style.Foreground(frame.Palette.Muted)
 	}
 	label := "  " + nodeLabel(node, frame.NerdFont)
-	if s.stagedEntry(node) {
+	if staged {
 		suffix := " (copy)"
 		if s.transfer.move {
 			suffix = " (cut)"

@@ -7,20 +7,24 @@ import (
 	"lazypass/internal/vault"
 )
 
-type ImportResult struct {
-	Status    string
-	Created   bool
-	Uncertain bool
-}
+type ImportResult uint8
+
+const (
+	ImportNotAttempted ImportResult = iota
+	ImportCreated
+	ImportSavedWarning
+	ImportConflict
+	ImportUnavailable
+	ImportUncertain
+)
+
+func (r ImportResult) Created() bool { return r == ImportCreated || r == ImportSavedWarning }
 
 // ImportEntries never retries uncertain writes or rolls back confirmed creations.
 func (s Service) ImportEntries(ctx context.Context, entries []vault.Entry, progress func(int)) []ImportResult {
 	results := make([]ImportResult, len(entries))
 	for i, entry := range entries {
 		if ctx.Err() != nil {
-			for j := i; j < len(results); j++ {
-				results[j].Status = "Canceled; not attempted"
-			}
 			break
 		}
 		results[i] = s.importEntry(ctx, entry)
@@ -33,24 +37,27 @@ func (s Service) ImportEntries(ctx context.Context, entries []vault.Entry, progr
 
 func (s Service) importEntry(ctx context.Context, entry vault.Entry) ImportResult {
 	if err := s.CheckNewPath(ctx, entry.Path); err != nil {
-		if errors.Is(err, vault.ErrConflict) {
-			return ImportResult{Status: "Name already exists; not imported"}
+		if ctx.Err() != nil {
+			return ImportNotAttempted
 		}
-		return ImportResult{Status: "Destination unavailable; not imported"}
+		if errors.Is(err, vault.ErrConflict) {
+			return ImportConflict
+		}
+		return ImportUnavailable
 	}
 	if ctx.Err() != nil {
-		return ImportResult{Status: "Canceled; not attempted"}
+		return ImportNotAttempted
 	}
 	err := s.Create(ctx, entry)
 	var warning vault.SavedWarning
 	switch {
 	case err == nil:
-		return ImportResult{Status: "Imported", Created: true}
+		return ImportCreated
 	case errors.As(err, &warning):
-		return ImportResult{Status: "Imported; refresh warning", Created: true}
+		return ImportSavedWarning
 	case errors.Is(err, vault.ErrConflict):
-		return ImportResult{Status: "Name already exists; not imported"}
+		return ImportConflict
 	default:
-		return ImportResult{Status: "Create failed; review destination before retry", Uncertain: true}
+		return ImportUncertain
 	}
 }

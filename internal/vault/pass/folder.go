@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"lazypass/internal/util"
 	"lazypass/internal/vault"
 	"lazypass/internal/vault/metadata"
 )
@@ -52,7 +53,7 @@ func ensureDirectory(path string) error {
 	if !info.IsDir() {
 		return vault.ErrConflict
 	}
-	return nil
+	return util.SyncParent(path)
 }
 
 func (p *Provider) DeleteFolder(ctx context.Context, path vault.Path) error {
@@ -69,8 +70,11 @@ func (p *Provider) DeleteFolder(ctx context.Context, path vault.Path) error {
 	defer cleanup()
 	_, err = p.run(ctx, []string{"rm", "--recursive", "--force", "--", path.String() + "/"}, nil)
 	if err == nil {
-		if metaErr := metadata.Remove(p.storeDir(), path, true); metaErr == nil {
-			_ = p.commitMetadata(ctx)
+		if metaErr := metadata.Remove(p.storeDir(), path, true); metaErr != nil {
+			return vault.SavedWarning{Message: "Folder deleted, but metadata cleanup durability could not be confirmed"}
+		}
+		if metaErr := p.commitMetadata(ctx); metaErr != nil {
+			return vault.SavedWarning{Message: "Folder deleted, but metadata commit failed"}
 		}
 	}
 	return err

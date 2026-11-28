@@ -197,6 +197,15 @@ func Load(name string) (Palette, error) {
 
 // Save atomically writes a custom palette with private file permissions.
 func Save(name string, palette Palette) error {
+	return write(name, palette, util.WritePrivateFile)
+}
+
+// Create publishes a custom palette only if the name is still unused.
+func Create(name string, palette Palette) error {
+	return write(name, palette, util.CreatePrivateFile)
+}
+
+func write(name string, palette Palette, publish func(string, []byte) error) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
@@ -214,7 +223,7 @@ func Save(name string, palette Palette) error {
 	if err != nil {
 		return err
 	}
-	return util.WritePrivateFile(path, data)
+	return publish(path, data)
 }
 
 // Delete removes a custom theme without following symlinks.

@@ -1,6 +1,7 @@
 package bitwarden
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,7 +11,6 @@ import (
 	"time"
 
 	"lazypass/internal/otp"
-
 	"lazypass/internal/vault"
 )
 
@@ -27,9 +27,17 @@ type item struct {
 	Edit           *bool    `json:"edit"`
 	Type           int      `json:"type"`
 	DeletedDate    *string  `json:"deletedDate"`
-	Login          struct {
+}
+
+// Only an explicit item read decodes passwords, usernames, URLs and notes.
+type itemDetail struct {
+	item
+	RevisionDate string `json:"revisionDate"`
+	ViewPassword *bool  `json:"viewPassword"`
+	Login        struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		TOTP     string `json:"totp"`
 		URIs     []struct {
 			URI string `json:"uri"`
 		} `json:"uris"`
@@ -38,6 +46,7 @@ type item struct {
 }
 
 type snapshot struct {
+	objectScope          string
 	authenticatorPeriods map[string]time.Duration
 	organizationTree     map[string][]vault.Node
 	organizationItems    map[string]item
@@ -54,45 +63,52 @@ func (p *Provider) SupportedEntryTypes() []vault.EntryType {
 }
 
 func (p *Provider) snapshot(ctx context.Context) (snapshot, error) {
-	if ctx.Err() != nil {
-		return snapshot{}, vault.ErrUnavailable
+	if err := ctx.Err(); err != nil {
+		return snapshot{}, err
 	}
 	if p.metadata != nil {
+		if expected := vault.ExpectedScope(ctx); expected != "" {
+			if expected != p.metadata.objectScope {
+				return snapshot{}, vault.ErrConflict
+			}
+			account, err := p.status(ctx)
+			if err != nil {
+				return snapshot{}, err
+			}
+			if account.UserID == "" || transferAccount(p.Server, account.UserID) != expected {
+				p.clearSession()
+				return snapshot{}, vault.ErrConflict
+			}
+		}
 		return *p.metadata, nil
 	}
 	var result snapshot
 	if err := p.ensureUnlocked(ctx); err != nil {
 		return result, err
 	}
+	account, err := p.status(ctx)
+	if err != nil {
+		return result, err
+	}
+	if account.Status == "unauthenticated" {
+		p.clearSession()
+		return snapshot{}, p.signedOut()
+	}
+	if account.UserID != "" {
+		result.objectScope = transferAccount(p.Server, account.UserID)
+		if p.bindAccount(result.objectScope) {
+			return snapshot{}, vault.ErrConflict
+		}
+	}
+	if err := vault.CheckExpectedScope(ctx, result.objectScope); err != nil {
+		return snapshot{}, err
+	}
 	folders, err := decode[[]folder](p.run(ctx, []string{"list", "folders"}, nil))
 	if err != nil {
 		return result, err
 	}
-	output, listErr := p.run(ctx, []string{"list", "items"}, nil)
-	defer clear(output)
-	items, err := decode[[]item](output, listErr)
-	if err != nil {
+	if err := result.addItems(p.run(ctx, []string{"list", "items"}, nil)); err != nil {
 		return result, err
-	}
-	var authenticators []struct {
-		ID           string `json:"id"`
-		Type         int    `json:"type"`
-		ViewPassword *bool  `json:"viewPassword"`
-		Login        struct {
-			TOTP string `json:"totp"`
-		} `json:"login"`
-	}
-	if json.Unmarshal(output, &authenticators) != nil {
-		return result, vault.ErrMalformed
-	}
-	result.authenticatorPeriods = make(map[string]time.Duration)
-	for _, entry := range authenticators {
-		if entry.Type != 1 || denied(entry.ViewPassword) || entry.Login.TOTP == "" {
-			continue
-		}
-		if key, err := otp.Parse(entry.Login.TOTP); err == nil {
-			result.authenticatorPeriods[entry.ID] = key.Period()
-		}
 	}
 	for _, f := range folders {
 		if f.ID != "" {
@@ -107,21 +123,41 @@ func (p *Provider) snapshot(ctx context.Context) (snapshot, error) {
 	if err != nil {
 		return result, err
 	}
-	for _, entry := range items {
-		entry.Login.Password = ""
-		entry.Login.Username = ""
-		entry.Login.URIs = nil
-		entry.Notes = ""
-		if entry.Type >= 1 && entry.Type <= 5 && entry.OrganizationID == "" && entry.DeletedDate == nil {
-			result.items = append(result.items, entry)
-		} else if entry.DeletedDate == nil {
-			result.excluded = append(result.excluded, entry)
-		}
-	}
 	result.indexOrganizations()
 	p.metadata = &result
 	p.browser.Store(&result)
 	return result, nil
+}
+
+func (s *snapshot) addItems(output []byte, listErr error) error {
+	defer clear(output)
+	rows, err := decode[[]struct {
+		item
+		ViewPassword *bool `json:"viewPassword"`
+		Login        struct {
+			TOTP string `json:"totp"`
+		} `json:"login"`
+	}](output, listErr)
+	if err != nil {
+		return err
+	}
+	s.authenticatorPeriods = make(map[string]time.Duration)
+	for _, row := range rows {
+		if row.DeletedDate != nil {
+			continue
+		}
+		if row.Type == 1 && !denied(row.ViewPassword) && row.Login.TOTP != "" {
+			if key, err := otp.Parse(row.Login.TOTP); err == nil {
+				s.authenticatorPeriods[row.ID] = key.Period()
+			}
+		}
+		if row.Type >= 1 && row.Type <= 5 && row.OrganizationID == "" {
+			s.items = append(s.items, row.item)
+		} else {
+			s.excluded = append(s.excluded, row.item)
+		}
+	}
+	return nil
 }
 
 func (s snapshot) path(entry item) (vault.Path, bool) {
@@ -189,7 +225,14 @@ func (p *Provider) List(ctx context.Context, path vault.Path) ([]vault.Node, err
 
 	if !p.mu.TryLock() {
 		if cached := p.browser.Load(); cached != nil {
-			return cached.list(path)
+			if err := vault.CheckExpectedScope(ctx, cached.objectScope); err != nil {
+				return nil, err
+			}
+			// Unscoped browsing can use the published snapshot. A scoped read
+			// also needs the current CLI account check in snapshot().
+			if vault.ExpectedScope(ctx) == "" {
+				return cached.list(path)
+			}
 		}
 		p.mu.Lock()
 	}
@@ -204,19 +247,12 @@ func (p *Provider) List(ctx context.Context, path vault.Path) ([]vault.Node, err
 	if err != nil {
 		return nil, err
 	}
-	nodes, err := s.list(path)
-	if err != nil {
-		return nil, err
-	}
-	for i := range nodes {
-		if nodes[i].Kind != vault.EntryNode {
-			continue
-		}
-		if entry, err := s.resolve(nodes[i].Path); err == nil {
-			_, nodes[i].HasAuthenticator = s.authenticatorPeriods[entry.ID]
-		}
-	}
-	return nodes, nil
+	return s.list(path)
+}
+
+func (s snapshot) entryNode(entry item, path vault.Path) vault.Node {
+	_, hasCode := s.authenticatorPeriods[entry.ID]
+	return vault.Node{ObjectID: entry.ID, ObjectScope: s.objectScope, Path: path, Name: entry.Name, Kind: vault.EntryNode, EntryType: entryType(entry.Type), TypeKnown: true, Shared: entry.OrganizationID != "", HasAuthenticator: hasCode}
 }
 
 func (s snapshot) list(path vault.Path) ([]vault.Node, error) {
@@ -269,7 +305,7 @@ func (s snapshot) list(path vault.Path) ([]vault.Node, error) {
 			continue
 		}
 		if len(candidate) == len(path)+1 && strings.HasPrefix(candidate.String(), prefix) {
-			nodes = append(nodes, vault.Node{Path: candidate, Name: entry.Name, Kind: vault.EntryNode, EntryType: entryType(entry.Type), TypeKnown: true})
+			nodes = append(nodes, s.entryNode(entry, candidate))
 		}
 	}
 	// Duplicate names remain visible; operations reject ambiguity rather than
@@ -305,25 +341,28 @@ func (p *Provider) Read(ctx context.Context, path vault.Path) (vault.Entry, erro
 	if err != nil {
 		return vault.Entry{}, err
 	}
+	if err := vault.CheckExpectedObject(ctx, entry.ID); err != nil {
+		return vault.Entry{}, err
+	}
+	if err := vault.CheckExpectedScope(ctx, s.objectScope); err != nil {
+		return vault.Entry{}, err
+	}
 	output, err := p.run(ctx, []string{"get", "item", entry.ID}, nil)
 	defer clear(output)
-	entry, err = decode[item](output, err)
+	detail, err := decode[itemDetail](output, err)
 	if err != nil {
 		return vault.Entry{}, err
 	}
-	result := vault.Entry{Path: append(vault.Path(nil), path...), Password: entry.Login.Password, Username: entry.Login.Username, Notes: entry.Notes}
-	result.Type = entryType(entry.Type)
-	if result.Type == vault.LoginEntry {
-		var access loginAccess
-		if json.Unmarshal(output, &access) != nil {
-			return vault.Entry{}, vault.ErrMalformed
-		}
-		result.AuthenticatorUnavailable = access.unavailable()
-		if !result.AuthenticatorUnavailable && access.Login.TOTP != nil {
-			result.Authenticator = *access.Login.TOTP
-		}
+	if detail.ID != entry.ID {
+		return vault.Entry{}, vault.ErrConflict
 	}
-	if result.Type != vault.LoginEntry {
+	result := vault.Entry{ObjectID: detail.ID, ObjectScope: s.objectScope, Path: slices.Clone(path), Password: detail.Login.Password, Username: detail.Login.Username, Notes: detail.Notes, Type: entryType(detail.Type), Revision: detail.RevisionDate}
+	if result.Type == vault.LoginEntry {
+		result.AuthenticatorUnavailable = denied(detail.Edit) || denied(detail.ViewPassword)
+		if !result.AuthenticatorUnavailable {
+			result.Authenticator = detail.Login.TOTP
+		}
+	} else {
 		raw, err := decode[map[string]json.RawMessage](output, nil)
 		if err != nil {
 			return vault.Entry{}, err
@@ -340,8 +379,8 @@ func (p *Provider) Read(ctx context.Context, path vault.Path) (vault.Entry, erro
 			}
 		}
 	}
-	if len(entry.Login.URIs) > 0 {
-		result.URL = entry.Login.URIs[0].URI
+	if len(detail.Login.URIs) > 0 {
+		result.URL = detail.Login.URIs[0].URI
 	}
 	return result, nil
 }
@@ -352,8 +391,9 @@ func (p *Provider) submit(ctx context.Context, args []string, value any) ([]byte
 		return nil, vault.ErrMalformed
 	}
 	defer clear(data)
-	encoded := base64.StdEncoding.EncodeToString(data)
-	return p.run(ctx, args, strings.NewReader(encoded))
+	encoded := base64.StdEncoding.AppendEncode(nil, data)
+	defer clear(encoded)
+	return p.run(ctx, args, bytes.NewReader(encoded))
 }
 
 func (p *Provider) ensureFolder(ctx context.Context, s *snapshot, path vault.Path) (string, error) {
@@ -422,6 +462,9 @@ func (p *Provider) Create(ctx context.Context, entry vault.Entry) error {
 }
 
 func (p *Provider) Write(ctx context.Context, entry vault.Entry) error {
+	if entry.ObjectScope != "" {
+		ctx = vault.WithExpectedScope(ctx, entry.ObjectScope)
+	}
 	if err := validPath(entry.Path); err != nil {
 		return err
 	}
@@ -436,6 +479,15 @@ func (p *Provider) Write(ctx context.Context, entry vault.Entry) error {
 	if err != nil {
 		return err
 	}
+	if entry.ObjectID != "" && entry.ObjectID != existing.ID {
+		return vault.ErrConflict
+	}
+	if entry.ObjectScope != "" && entry.ObjectScope != s.objectScope {
+		return vault.ErrConflict
+	}
+	if err := vault.CheckExpectedObject(ctx, existing.ID); err != nil {
+		return err
+	}
 	if existing.Edit != nil && !*existing.Edit {
 		return permissionDenied("edit")
 	}
@@ -444,6 +496,12 @@ func (p *Provider) Write(ctx context.Context, entry vault.Entry) error {
 	raw, err := decode[map[string]json.RawMessage](p.run(ctx, []string{"get", "item", existing.ID}, nil))
 	if err != nil {
 		return err
+	}
+	if entry.Revision != "" {
+		var revision string
+		if json.Unmarshal(raw["revisionDate"], &revision) != nil || revision != entry.Revision {
+			return vault.ErrConflict
+		}
 	}
 	if entry.Type != entryType(existing.Type) {
 		return vault.ErrUnsupported
@@ -560,6 +618,12 @@ func (p *Provider) Delete(ctx context.Context, path vault.Path) error {
 	}
 	entry, err := s.resolve(path)
 	if err != nil {
+		return err
+	}
+	if err := vault.CheckExpectedObject(ctx, entry.ID); err != nil {
+		return err
+	}
+	if err := vault.CheckExpectedScope(ctx, s.objectScope); err != nil {
 		return err
 	}
 	if entry.Edit != nil && !*entry.Edit {

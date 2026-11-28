@@ -1,6 +1,7 @@
 package themepanel
 
 import (
+	"context"
 	"slices"
 
 	"lazypass/internal/debug"
@@ -18,6 +19,7 @@ const (
 )
 
 type Dependencies struct {
+	Run             shared.OperationRunner
 	CurrentPalette  func() shared.Palette
 	CurrentTheme    func() string
 	SetPalette      func(shared.Palette)
@@ -28,6 +30,9 @@ type Dependencies struct {
 }
 
 type Panel struct {
+	generation   uint64
+	busy         bool
+	palettes     map[string]theme.Palette
 	listViewport shared.ListViewport
 	roleViewport shared.ListViewport
 	open         bool
@@ -52,6 +57,7 @@ type Panel struct {
 func New(deps Dependencies) *Panel { return &Panel{deps: deps} }
 func (s *Panel) IsOpen() bool      { return s.open }
 func (s *Panel) Close() {
+	s.generation++
 	s.open = false
 	if s.deps.Closed != nil {
 		s.deps.Closed()
@@ -82,18 +88,50 @@ func (s *Panel) saveTheme(name string) error {
 }
 
 func (s *Panel) Open() bool {
-	names, err := theme.List()
-	if err != nil {
-		debug.Failure("theme list", debug.IO)
-		if s.deps.Notify != nil {
-			s.deps.Notify(shared.Error, "Unable to list themes")
+	*s = Panel{open: true, generation: s.generation + 1, original: s.currentPalette(), originalID: s.currentTheme(), deps: s.deps}
+	var names []string
+	palettes := make(map[string]theme.Palette)
+	s.run(func(ctx context.Context) error {
+		var err error
+		names, err = theme.List()
+		if err != nil {
+			return err
 		}
-		return false
-	}
-	*s = Panel{open: true, names: names, original: s.currentPalette(), originalID: s.currentTheme(), deps: s.deps}
-	s.selected = max(0, slices.Index(names, s.originalID))
-	if len(names) > 0 {
-		s.previewTheme(names[s.selected])
-	}
-	return true
+		for _, name := range names {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if p, err := theme.Load(name); err == nil {
+				palettes[name] = p
+			}
+		}
+		return nil
+	}, func(err error) {
+		if err != nil {
+			debug.Failure("theme list", debug.IO)
+			if s.deps.Notify != nil {
+				s.deps.Notify(shared.Error, "Unable to list themes")
+			}
+			s.Close()
+			return
+		}
+		s.names, s.palettes = names, palettes
+		s.selected = max(0, slices.Index(names, s.originalID))
+		if len(names) > 0 {
+			s.previewTheme(names[s.selected])
+		}
+	})
+	return s.open
+}
+
+func (s *Panel) run(work func(context.Context) error, done func(error)) {
+	generation := s.generation
+	s.busy = true
+	s.deps.Run.Execute(nil, work, func(err error) {
+		if generation != s.generation || !s.open {
+			return
+		}
+		s.busy = false
+		done(err)
+	})
 }

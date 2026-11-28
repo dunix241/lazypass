@@ -41,7 +41,7 @@ func (s *StoreForm) reconcileBulk() {
 	rows := append([]bulkRow(nil), b.rows...)
 	provider := s.deps.Service
 	s.run(func(ctx context.Context) error {
-		if provider.Provider.Capabilities().Sync {
+		if provider.Operations().Sync {
 			if _, err := provider.Sync(ctx); err != nil {
 				return err
 			}

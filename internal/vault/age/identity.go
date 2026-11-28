@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	agecrypto "filippo.io/age"
+	"lazypass/internal/util"
 	"lazypass/internal/vault"
 )
 
@@ -122,14 +123,15 @@ func Initialize(storeDir, identityFile, passphrase string) error {
 	if w.Close() != nil {
 		return vault.ErrUnavailable
 	}
-	if err := os.MkdirAll(filepath.Dir(identityFile), 0700); err != nil {
+	if err := util.MakePrivateDirs(filepath.Dir(identityFile)); err != nil {
 		return vault.ErrUnavailable
 	}
 	if err := writeExclusive(identityFile, encrypted.Bytes()); err != nil {
 		return err
 	}
 	if err := InitializeRecipient(storeDir, key.Recipient().String()); err != nil {
-		_ = os.Remove(identityFile)
+		// Publication may have succeeded before directory sync failed. Retain the
+		// encrypted recovery identity rather than risk leaving an unreadable store.
 		return err
 	}
 	return nil
@@ -144,7 +146,7 @@ func InitializeRecipient(storeDir, recipient string) error {
 	if storeDir == "" {
 		return vault.ErrInvalidPath
 	}
-	if err := os.MkdirAll(storeDir, 0700); err != nil {
+	if err := util.MakePrivateDirs(storeDir); err != nil {
 		return vault.ErrUnavailable
 	}
 	data, _ := json.MarshalIndent(manifest{Version: 1, Recipients: []string{recipient}}, "", "  ")
@@ -161,12 +163,19 @@ func writeExclusive(path string, data []byte) error {
 		f.Close()
 		return vault.ErrUnavailable
 	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return vault.ErrUnavailable
+	}
 	if f.Close() != nil {
 		return vault.ErrUnavailable
 	}
 	if err := os.Link(f.Name(), path); errors.Is(err, os.ErrExist) {
 		return vault.ErrConflict
 	} else if err != nil {
+		return vault.ErrUnavailable
+	}
+	if err := util.SyncParent(path); err != nil {
 		return vault.ErrUnavailable
 	}
 	return nil

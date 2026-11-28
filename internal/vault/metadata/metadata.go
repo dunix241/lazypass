@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"lazypass/internal/util"
 	"lazypass/internal/vault"
 )
 
@@ -51,6 +52,12 @@ func open(store string, create bool) (*os.Root, error) {
 			r.Close()
 			return nil, vault.ErrInvalidPath
 		}
+		if create {
+			if err := util.SyncRootParent(r, name); err != nil {
+				r.Close()
+				return nil, err
+			}
+		}
 	}
 	return r, nil
 }
@@ -85,10 +92,17 @@ func Write(store string, path vault.Path, kind vault.EntryType) error {
 		f.Close()
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return r.Rename(temp, RecordPath(path))
+	if err := r.Rename(temp, RecordPath(path)); err != nil {
+		return err
+	}
+	return util.SyncRootParent(r, RecordPath(path))
 }
 
 func read(r *os.Root, path vault.Path) (record, error) {
@@ -174,7 +188,10 @@ func Remove(store string, path vault.Path, recursive bool) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return util.SyncRootParent(r, RecordPath(path))
 	}
 	f, err := r.Open(typesDirectory)
 	if err != nil {
@@ -198,5 +215,5 @@ func Remove(store string, path vault.Path, recursive bool) error {
 			return err
 		}
 	}
-	return nil
+	return util.SyncRootParent(r, filepath.Join(typesDirectory, ".sync"))
 }

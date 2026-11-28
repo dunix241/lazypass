@@ -32,6 +32,12 @@ func (p *Provider) Rename(ctx context.Context, node vault.Node, name string) err
 		if err != nil {
 			return err
 		}
+		if node.ObjectID != "" && node.ObjectID != entry.ID {
+			return vault.ErrConflict
+		}
+		if node.ObjectScope != "" && node.ObjectScope != s.objectScope {
+			return vault.ErrConflict
+		}
 		if denied(entry.Edit) {
 			return permissionDenied("rename")
 		}

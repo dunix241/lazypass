@@ -10,6 +10,10 @@ import (
 
 func (s *screen) MouseHandler() func(tview.MouseAction, *tcell.EventMouse, func(tview.Primitive)) (bool, tview.Primitive) {
 	return s.WrapMouseHandler(func(action tview.MouseAction, event *tcell.EventMouse, _ func(tview.Primitive)) (bool, tview.Primitive) {
+		s.lastActivity = time.Now()
+		if s.sessionLocking {
+			return true, s
+		}
 		x, y := event.Position()
 		if action == tview.MouseLeftClick {
 			for i, bounds := range s.notificationBounds {

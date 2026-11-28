@@ -22,11 +22,12 @@ func TestAuthenticatorLive(t *testing.T) {
 	if dir == "" {
 		t.Skip("set authenticator test directory, server and password file")
 	}
+	r := &liveFixtureRunner{}
 	p := New(dir, os.Getenv("LAZYPASS_BW_AUTH_SERVER"), func() (string, error) {
 		data, err := os.ReadFile(os.Getenv("LAZYPASS_BW_AUTH_PASSWORD_FILE"))
 		defer clear(data)
 		return strings.TrimRight(string(data), "\r\n"), err
-	}, nil)
+	}, r)
 	defer p.Lock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -39,41 +40,9 @@ func TestAuthenticatorLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "lazypass-totp-" + hex.EncodeToString(token[:])
-	created := make(map[string]bool)
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer stop()
-		s, err := p.deletionSnapshot(cleanup)
-		if err != nil {
-			t.Error("cleanup snapshot failed")
-			return
-		}
-		for _, item := range append(s.items, s.excluded...) {
-			if created[item.ID] || item.Name == name+"-personal" || item.Name == name+"-organization" {
-				if _, err := p.run(cleanup, []string{"delete", "item", item.ID}, nil); err != nil {
-					t.Error("fixture cleanup failed")
-				}
-			}
-		}
-		after, err := p.deletionSnapshot(cleanup)
-		if err != nil {
-			t.Error("cleanup verification failed")
-			return
-		}
-		remaining := make(map[string]item)
-		for _, item := range append(after.items, after.excluded...) {
-			remaining[item.ID] = item
-			if created[item.ID] || item.Name == name+"-personal" || item.Name == name+"-organization" {
-				t.Error("active fixture remains")
-			}
-		}
-		for _, original := range append(before.items, before.excluded...) {
-			current, ok := remaining[original.ID]
-			if !ok || current.Name != original.Name || current.OrganizationID != original.OrganizationID || current.FolderID != original.FolderID || strings.Join(current.CollectionIDs, ",") != strings.Join(original.CollectionIDs, ",") {
-				t.Error("original entry metadata changed")
-			}
-		}
-	}()
+	r.start(t, before, name, "-personal", "-organization")
+	ctx = vault.WithExpectedScope(ctx, before.objectScope)
+	defer r.cleanup(t, p, before)
 	for _, organization := range []bool{false, true} {
 		label := "personal"
 		path := vault.Path{"Folders", noFolderID, name + "-personal"}
@@ -86,31 +55,28 @@ func TestAuthenticatorLive(t *testing.T) {
 			group := before.collections[0]
 			path = vault.Path{"Organizations", group.OrganizationID, group.ID, name + "-organization"}
 		}
-		t.Run(label, func(t *testing.T) {
+		if !t.Run(label, func(t *testing.T) {
 			const first = "otpauth://totp/PublicFixture?secret=JBSWY3DPEHPK3PXP"
 			const second = "otpauth://totp/PublicFixture?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&algorithm=SHA256&period=60"
 			importer := service.Service{Provider: p}
 			results := importer.ImportEntries(ctx, []vault.Entry{{Path: path, Authenticator: first}}, nil)
-			if len(results) != 1 || !results[0].Created {
+			if len(results) != 1 || !results[0].Created() {
 				t.Fatal("fixture batch creation failed")
 			}
 			s, err := p.deletionSnapshot(ctx)
 			if err != nil {
 				t.Fatal("fixture sync failed")
 			}
-			id := ""
-			for _, item := range append(s.items, s.excluded...) {
-				if item.Name == name+"-"+label {
-					id = item.ID
-					created[id] = true
-				}
+			fixture := r.created[name+"-"+label]
+			path[len(path)-1] = fixture.id
+			entry, err := s.resolve(path)
+			if err != nil || entry.Name != fixture.name || entry.FolderID != "" ||
+				(organization && (entry.OrganizationID != path[1] || membershipKey(entry.CollectionIDs) != path[2])) ||
+				(!organization && (entry.OrganizationID != "" || len(entry.CollectionIDs) != 0)) {
+				t.Fatal("synced fixture ID or placement mismatch")
 			}
-			if id == "" {
-				t.Fatal("fixture ID missing")
-			}
-			path[len(path)-1] = id
 			results = importer.ImportEntries(ctx, []vault.Entry{{Path: path, Authenticator: second}}, nil)
-			if results[0].Created || results[0].Uncertain {
+			if len(results) != 1 || results[0] != service.ImportConflict {
 				t.Fatal("existing fixture was overwritten or incorrectly classified")
 			}
 			for _, expected := range []string{first, second, ""} {
@@ -159,21 +125,22 @@ func TestAuthenticatorLive(t *testing.T) {
 					t.Fatal("removed authenticator still generated a code")
 				}
 			}
-		})
+		}) {
+			return
+		}
 	}
 	t.Run("marked deletion through UI", func(t *testing.T) {
 		snapshot, err := p.deletionSnapshot(ctx)
 		if err != nil {
 			t.Fatal("fixture listing failed")
 		}
-		var nodes []vault.Node
-		for _, entry := range append(snapshot.items, snapshot.excluded...) {
-			if created[entry.ID] {
-				nodes = append(nodes, vault.Node{Name: entry.Name, Path: vault.Path{"Folders", noFolderID, entry.ID}, Kind: vault.EntryNode, Shared: entry.OrganizationID != ""})
-			}
-		}
-		if len(nodes) != 2 {
+		fixtures, err := r.active(before, snapshot)
+		if err != nil || len(fixtures) != 2 {
 			t.Fatal("expected two active disposable fixtures")
+		}
+		var nodes []vault.Node
+		for _, obj := range fixtures {
+			nodes = append(nodes, vault.Node{Name: obj.name, Path: vault.Path{"Folders", noFolderID, obj.id}, Kind: vault.EntryNode, ObjectID: obj.id, ObjectScope: before.objectScope, Shared: obj.org != ""})
 		}
 		provider := &markedFixtureProvider{Provider: p, nodes: nodes}
 		view := vaultui.New(vaultui.Dependencies{Service: service.Service{Provider: provider}, RunPrompted: func(work func(context.Context) error) error { return work(ctx) }})
@@ -190,10 +157,8 @@ func TestAuthenticatorLive(t *testing.T) {
 		if err != nil {
 			t.Fatal("marked deletion verification failed")
 		}
-		for _, entry := range append(after.items, after.excluded...) {
-			if created[entry.ID] {
-				t.Fatal("marked fixture remains active")
-			}
+		if active, err := r.active(before, after); err != nil || len(active) != 0 {
+			t.Fatal("marked fixture deletion or unrelated placement check failed")
 		}
 	})
 }

@@ -2,6 +2,7 @@ package bitwarden
 
 import (
 	"encoding/json"
+	"lazypass/internal/util"
 	"os"
 	"path/filepath"
 
@@ -29,6 +30,9 @@ func writeTransferJournal(path string, value any) error {
 		return vault.ErrUnavailable
 	}
 	if err := os.Rename(f.Name(), path); err != nil {
+		return vault.ErrUnavailable
+	}
+	if err := util.SyncParent(path); err != nil {
 		return vault.ErrUnavailable
 	}
 	return nil

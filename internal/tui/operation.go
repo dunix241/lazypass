@@ -5,21 +5,28 @@ import (
 	"errors"
 
 	"lazypass/internal/tui/shared"
-	vaultui "lazypass/internal/tui/vault"
 	"lazypass/internal/vault"
 )
 
-func (s *screen) operationRunner(provider vault.Provider) vaultui.OperationRunner {
+func (s *screen) operationRunner(provider vault.Provider) shared.OperationRunner {
 	_, hasPrompt := provider.(vault.PassphraseProvider)
 	return func(work func(context.Context) error, done func(error)) {
+		if provider != nil && s.sessionLocking {
+			done(context.Canceled)
+			return
+		}
 		if !s.running {
 			done(s.runPrompted(work))
 			return
 		}
 		ctx := s.operationContext
-		workContext := vault.WithoutPrompt(ctx)
+		operation := ctx
+		if provider != nil && s.sessionContext != nil {
+			operation = s.sessionContext
+		}
+		workContext := vault.WithoutPrompt(operation)
 		if hasPrompt {
-			workContext = vault.WithPassphrasePrompt(ctx, func(request context.Context) (string, error) { return s.requestVaultPassphrase(request, provider) })
+			workContext = vault.WithPassphrasePrompt(operation, func(request context.Context) (string, error) { return s.requestVaultPassphrase(request, provider) })
 		}
 		go func() {
 			err := work(workContext)
@@ -30,12 +37,16 @@ func (s *screen) operationRunner(provider vault.Provider) vaultui.OperationRunne
 				if ctx.Err() != nil {
 					return
 				}
-				if errors.Is(err, vault.ErrPromptRequired) {
+				if operation.Err() != nil {
+					done(context.Canceled)
+					return
+				}
+				if provider != nil && errors.Is(err, vault.ErrPromptRequired) {
 					if !s.isActiveProvider(provider) {
 						done(context.Canceled)
 						return
 					}
-					err = s.withTerminal(func() error { return work(ctx) })
+					err = s.withTerminal(func() error { return work(operation) })
 				}
 				done(err)
 			})

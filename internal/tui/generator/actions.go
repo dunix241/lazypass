@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"context"
 	"strconv"
 
 	"lazypass/internal/app"
@@ -10,13 +11,35 @@ import (
 )
 
 func (s *View) Regenerate() error {
-	results, err := app.Generate(s.cfg, 1)
-	if err != nil {
-		debug.Failure("generator regenerate", debug.Unknown)
+	if err := s.cfg.Validate(); err != nil {
 		return err
 	}
-	s.password, s.bits, s.strength = results[0].Password, results[0].EntropyBits, results[0].Strength
+	s.generation++
+	if !s.generating {
+		s.startGeneration()
+	}
 	return nil
+}
+
+func (s *View) startGeneration() {
+	opts, generation := s.cfg, s.generation
+	s.generating = true
+	s.password, s.bits, s.strength = "", 0, ""
+	var result app.Result
+	s.deps.Run.Execute(nil, func(ctx context.Context) error {
+		return app.Generate(ctx, opts, 1, func(r app.Result) error { result = r; return nil })
+	}, func(err error) {
+		s.generating = false
+		if generation != s.generation {
+			s.startGeneration()
+			return
+		}
+		if err != nil {
+			s.notify(shared.Error, "Could not generate password")
+			return
+		}
+		s.password, s.bits, s.strength = result.Password, result.EntropyBits, result.Strength
+	})
 }
 
 func (s *View) move(delta int, frame shared.Frame) {
@@ -39,9 +62,13 @@ func (s *View) typeLength(r rune) {
 }
 func (s *View) setLength(n int) {
 	n = max(generator.MinLength, min(generator.MaxLength, n))
-	s.cfg.Length, s.lengthText = n, strconv.Itoa(n)
-	_ = s.Regenerate()
-	s.save()
+	s.lengthText = strconv.Itoa(n)
+	if n == s.cfg.Length {
+		return
+	}
+	previous := s.cfg
+	s.cfg.Length = n
+	s.applyOptions(previous)
 }
 
 func (s *View) activate() {
@@ -58,9 +85,7 @@ func (s *View) activate() {
 	case focusAmbiguous:
 		s.cfg.ExcludeAmbiguous = !s.cfg.ExcludeAmbiguous
 	case focusStore:
-		if s.deps.OpenStore != nil {
-			s.deps.OpenStore()
-		}
+		s.openStore()
 		return
 	case focusRegen:
 		_ = s.Regenerate()
@@ -76,17 +101,45 @@ func (s *View) activate() {
 		s.notify(shared.Warning, "Enable at least one character type")
 		return
 	}
-	_ = s.Regenerate()
+	s.applyOptions(previous)
+}
+
+func (s *View) applyOptions(previous generator.Options) {
+	if err := s.Regenerate(); err != nil {
+		s.cfg, s.lengthText = previous, strconv.Itoa(previous.Length)
+		s.notify(shared.Warning, "Cannot generate with these options")
+		return
+	}
 	s.save()
 }
 
 func (s *View) copy() {
-	if s.deps.Copy != nil {
-		if err := s.deps.Copy(s.password); err != nil {
+	if s.generating || s.copying {
+		return
+	}
+	password := s.password
+	s.copying = true
+	s.deps.Run.Execute(nil, func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if s.deps.Copy == nil {
+			return nil
+		}
+		return s.deps.Copy(password)
+	}, func(err error) {
+		s.copying = false
+		if err != nil {
 			debug.Failure("generator copy", debug.Clipboard)
 			s.notify(shared.Error, "Clipboard unavailable")
 			return
 		}
+		s.notify(shared.Success, "Copied to clipboard")
+	})
+}
+
+func (s *View) openStore() {
+	if !s.generating && s.deps.OpenStore != nil {
+		s.deps.OpenStore()
 	}
-	s.notify(shared.Success, "Copied to clipboard")
 }

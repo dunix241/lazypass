@@ -3,6 +3,7 @@ package generator
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"lazypass/internal/generator"
@@ -21,21 +22,18 @@ func (s *View) Draw(screen tcell.Screen, frame shared.Frame) {
 		passwordLabelY, passwordY, meterY, lengthLabelY, charactersY = r.y+1, r.y+2, r.y+3, r.y+5, r.y+8
 	}
 	shared.PrintAt(screen, r.x+2, passwordLabelY, "PASSWORD", colors.Muted)
-	shared.PrintAt(screen, r.x+2, passwordY, shared.Truncate(s.password, max(4, l.store.x-r.x-3)), colors.Text)
+	value := s.password
+	if s.generating {
+		value = "Generating…"
+	}
+	shared.PrintAt(screen, r.x+2, passwordY, shared.Truncate(value, max(4, l.store.x-r.x-3)), colors.Text)
 	s.drawAction(screen, l.store, colors, focusStore, "+ Add")
 	if !l.compact {
 		s.drawAction(screen, l.regen, colors, focusRegen, "↻ Regenerate")
 	}
 	s.drawAction(screen, l.copy, colors, focusCopy, "⧉ Copy")
 	blocks := min(8, int(s.bits/16))
-	meter := ""
-	for i := 0; i < 8; i++ {
-		if i < blocks {
-			meter += "█"
-		} else {
-			meter += "░"
-		}
-	}
+	meter := strings.Repeat("█", blocks) + strings.Repeat("░", 8-blocks)
 	shared.PrintAt(screen, r.x+2, meterY, meter, colors.Accent)
 	shared.PrintAt(screen, r.x+12, meterY, fmt.Sprintf("%d bits  %s", int(s.bits+.5), s.strength), colors.Muted)
 	lengthValue, lengthLabelColor := s.lengthText, colors.Muted

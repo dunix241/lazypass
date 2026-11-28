@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"context"
 	"errors"
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -39,6 +40,38 @@ func TestRegenerateProducesPassword(t *testing.T) {
 	}
 	if len(v.Password()) != 20 {
 		t.Fatal("wrong password length")
+	}
+}
+
+func TestPendingGenerationCoalescesAndNeverCopiesStaleValue(t *testing.T) {
+	var jobs []func()
+	var copied string
+	v := New(config.Defaults().ToOptions(), Dependencies{
+		Run: func(work func(context.Context) error, done func(error)) {
+			jobs = append(jobs, func() { done(work(t.Context())) })
+		},
+		Copy: func(value string) error { copied = value; return nil },
+	})
+	v.setLength(80)
+	v.setLength(90)
+	v.setLength(100)
+	v.copy()
+	if len(jobs) != 1 {
+		t.Fatal("queued overlapping generation or stale copy")
+	}
+	jobs[0]()
+	if len(jobs) != 2 || v.Password() != "" {
+		t.Fatal("published superseded generation")
+	}
+	jobs[1]()
+	v.copy()
+	v.copy()
+	if len(jobs) != 3 || len(v.Password()) != 100 {
+		t.Fatal("latest generation or copy guard failed")
+	}
+	jobs[2]()
+	if copied != v.Password() {
+		t.Fatal("copied wrong generation")
 	}
 }
 

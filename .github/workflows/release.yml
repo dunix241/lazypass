@@ -16,8 +16,9 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.27.1"
+          go-version: "1.27.x"
       - run: make fmt-check
+      - run: make audit-deps
       - run: go test -race ./...
       - uses: goreleaser/goreleaser-action@v6
         with:

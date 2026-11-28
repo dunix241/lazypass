@@ -1,6 +1,7 @@
 package themepanel
 
 import (
+	"context"
 	"slices"
 
 	"lazypass/internal/debug"
@@ -10,39 +11,34 @@ import (
 
 func (s *Panel) deleteTheme() {
 	name := s.names[s.selected]
-	if err := theme.Delete(name); err != nil {
-		debug.Failure("theme delete", debug.IO)
-		s.error, s.mode = err.Error(), themePicker
-		return
-	}
-	names, err := theme.List()
-	if err != nil {
-		debug.Failure("theme list", debug.IO)
-		s.names = append(s.names[:s.selected], s.names[s.selected+1:]...)
-		s.error = "Listing themes: " + err.Error()
-	} else {
-		s.names, s.error = names, ""
-	}
-	s.mode, s.previewed = themePicker, false
-	if s.currentTheme() == name {
-		s.setPalette(shared.DefaultPalette())
-		fallback := s.deps.UseDefaultTheme
-		if fallback == nil {
-			fallback = func() error { return s.saveTheme(theme.DefaultName()) }
+	s.run(func(context.Context) error { return theme.Delete(name) }, func(err error) {
+		if err != nil {
+			s.error, s.mode = err.Error(), themePicker
+			return
 		}
-		if err := fallback(); err != nil {
-			debug.Failure("theme fallback save", debug.IO)
-			s.error = "Saving config: " + err.Error()
+		s.names = slices.Delete(s.names, s.selected, s.selected+1)
+		delete(s.palettes, name)
+		s.error = ""
+		s.mode, s.previewed = themePicker, false
+		if s.currentTheme() == name {
+			s.setPalette(shared.DefaultPalette())
+			fallback := s.deps.UseDefaultTheme
+			if fallback == nil {
+				fallback = func() error { return s.saveTheme(theme.DefaultName()) }
+			}
+			if err := fallback(); err != nil {
+				debug.Failure("theme fallback save", debug.IO)
+				s.error = "Saving config: " + err.Error()
+			}
+			s.original, s.originalID = shared.DefaultPalette(), theme.DefaultName()
+		} else {
+			s.setPalette(s.original)
 		}
-		s.original, s.originalID = shared.DefaultPalette(), theme.DefaultName()
-	} else {
-		s.setPalette(s.original)
-	}
-	s.selected = max(0, slices.Index(s.names, s.originalID))
-	if pending, err := theme.Load(s.originalID); err == nil {
-		s.pending = pending
-	} else {
-		debug.Failure("theme fallback load", debug.Invalid)
-		s.error = "Loading theme: " + err.Error()
-	}
+		s.selected = max(0, slices.Index(s.names, s.originalID))
+		if pending, ok := s.palettes[s.originalID]; ok {
+			s.pending = pending
+		} else {
+			s.error = "Cannot load original theme"
+		}
+	})
 }

@@ -35,11 +35,14 @@ func TestReadVaultPassword(t *testing.T) {
 
 func TestWriteResultsTextContainsOnlyPasswords(t *testing.T) {
 	var output bytes.Buffer
-	command := &cobra.Command{}
-	command.SetOut(&output)
-	results := []app.Result{{Password: "first"}, {Password: "second"}}
-	if err := writeResults(command, results, "text"); err != nil {
+	write, err := resultWriter(&output, "text")
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, value := range []string{"first", "second"} {
+		if err := write(app.Result{Password: value}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := output.String(); got != "first\nsecond\n" {
 		t.Fatalf("text output = %q", got)
@@ -86,6 +89,7 @@ func TestGenerateSavePreservesTheme(t *testing.T) {
 	}
 	command := &cobra.Command{}
 	command.SetOut(&bytes.Buffer{})
+	command.SetContext(t.Context())
 	addOptions(command)
 	command.PersistentFlags().String("config", "", "")
 	command.Flags().Int("count", 1, "")
@@ -108,11 +112,15 @@ func TestGenerateSavePreservesTheme(t *testing.T) {
 
 func TestWriteResultsJSONUsesNDJSON(t *testing.T) {
 	var output bytes.Buffer
-	command := &cobra.Command{}
-	command.SetOut(&output)
-	results := []app.Result{{Password: "first", Length: 20, EntropyBits: 100, Strength: "Strong"}, {Password: "second", Length: 20, EntropyBits: 100, Strength: "Strong"}}
-	if err := writeResults(command, results, "json"); err != nil {
+	write, err := resultWriter(&output, "json")
+	if err != nil {
 		t.Fatal(err)
+	}
+	results := []app.Result{{Password: "first", Length: 20, EntropyBits: 100, Strength: "Strong"}, {Password: "second", Length: 20, EntropyBits: 100, Strength: "Strong"}}
+	for _, result := range results {
+		if err := write(result); err != nil {
+			t.Fatal(err)
+		}
 	}
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
 	if len(lines) != 2 {
@@ -130,8 +138,7 @@ func TestWriteResultsJSONUsesNDJSON(t *testing.T) {
 }
 
 func TestWriteResultsRejectsUnknownFormat(t *testing.T) {
-	command := &cobra.Command{}
-	if err := writeResults(command, []app.Result{{Password: "password"}}, "yaml"); err == nil {
+	if _, err := resultWriter(nil, "yaml"); err == nil {
 		t.Fatal("expected invalid format error")
 	}
 }

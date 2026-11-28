@@ -80,7 +80,11 @@ func (s *snapshot) indexOrganizations() {
 			return nil
 		}
 		if _, exists := tree[path.String()]; !exists {
-			tree[parent.String()] = append(tree[parent.String()], vault.Node{Path: path, Name: name, Kind: vault.FolderNode, Protected: len(path) != 3 || id == "uncollected"})
+			node := vault.Node{Path: path, Name: name, Kind: vault.FolderNode, Protected: len(path) != 3 || id == "uncollected"}
+			if !node.Protected {
+				node.ObjectID, node.ObjectScope = id, s.objectScope
+			}
+			tree[parent.String()] = append(tree[parent.String()], node)
 			tree[path.String()] = nil
 		}
 		return path
@@ -125,7 +129,7 @@ func (s *snapshot) indexOrganizations() {
 				}
 			}
 			tree[orgPath.String()] = nodes
-			tree[parent.String()] = append(tree[parent.String()], vault.Node{Path: original, Name: strings.Join(parts[labelStart:], "/"), Kind: vault.FolderNode})
+			tree[parent.String()] = append(tree[parent.String()], vault.Node{ObjectID: group.ID, ObjectScope: s.objectScope, Path: original, Name: strings.Join(parts[labelStart:], "/"), Kind: vault.FolderNode})
 		}
 	}
 	for _, entry := range s.excluded {
@@ -154,7 +158,7 @@ func (s *snapshot) indexOrganizations() {
 			if _, exists := items[key]; exists {
 				continue
 			}
-			tree[group.String()] = append(tree[group.String()], vault.Node{Path: path, Name: entry.Name, Kind: vault.EntryNode, EntryType: entryType(entry.Type), TypeKnown: true, Shared: true})
+			tree[group.String()] = append(tree[group.String()], s.entryNode(entry, path))
 			items[key] = entry
 		}
 	}

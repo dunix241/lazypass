@@ -17,7 +17,7 @@ import (
 )
 
 const maxBytes = 8 << 20
-const version = 2
+const version = 5 // Older folder rows lack captured account and container IDs.
 
 type Store struct {
 	Path string
@@ -106,22 +106,16 @@ func (s *Store) Save(path vault.Path, nodes []vault.Node) error {
 		}
 		doc = document{Version: version, Locations: make(map[string][]vault.Node)}
 	}
-	if existing, ok := doc.Locations[path.String()]; ok && reflect.DeepEqual(existing, nodes) {
+	key := path.String()
+	if existing, ok := doc.Locations[key]; ok && reflect.DeepEqual(existing, nodes) {
 		return nil
 	}
-	doc.Locations[path.String()] = nodes
-	data, err := json.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	if len(data) > maxBytes {
-		return errors.New("browser cache exceeds limit")
-	}
-	return util.WritePrivateFile(s.Path, data)
+	doc.Locations[key] = nodes
+	return s.write(doc)
 }
 
 // MarkAuthenticator updates already cached references without storing entry data.
-func (s *Store) MarkAuthenticator(path vault.Path, present bool) error {
+func (s *Store) MarkAuthenticator(node vault.Node, present bool) error {
 	if s == nil {
 		return nil
 	}
@@ -132,10 +126,10 @@ func (s *Store) MarkAuthenticator(path vault.Path, present bool) error {
 		return err
 	}
 	changed := false
-	key := path.String()
+	key := vault.NodeIdentity(node)
 	for _, nodes := range doc.Locations {
 		for i := range nodes {
-			if nodes[i].Path.String() == key && nodes[i].HasAuthenticator != present {
+			if vault.NodeIdentity(nodes[i]) == key && nodes[i].HasAuthenticator != present {
 				nodes[i].HasAuthenticator = present
 				changed = true
 			}
@@ -144,6 +138,10 @@ func (s *Store) MarkAuthenticator(path vault.Path, present bool) error {
 	if !changed {
 		return nil
 	}
+	return s.write(doc)
+}
+
+func (s *Store) write(doc document) error {
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return err

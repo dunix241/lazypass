@@ -1,6 +1,7 @@
 package themepanel
 
 import (
+	"context"
 	"slices"
 	"unicode/utf8"
 
@@ -27,26 +28,18 @@ func (s *Panel) handleThemeName(event *tcell.EventKey) {
 			s.error = err.Error()
 			return
 		}
-		if err := theme.Save(s.name, s.pending); err != nil {
-			debug.Failure("theme create", debug.IO)
-			s.error = err.Error()
-			return
-		}
-		names, err := theme.List()
-		if err != nil {
-			debug.Failure("theme list", debug.IO)
-			s.error = "Listing themes: " + err.Error()
-			return
-		}
-		s.names = names
-		s.selected = slices.Index(s.names, s.name)
-		if s.selected < 0 {
-			debug.Failure("theme create", debug.NotFound)
-			s.selected, s.error = 0, "Created theme is missing from the list"
-			return
-		}
-		s.error = ""
-		s.mode, s.role, s.colorEdits, s.colorText = themeEditor, 0, false, *paletteRole(&s.pending, 0)
+		name, palette := s.name, s.pending
+		s.run(func(context.Context) error { return theme.Create(name, palette) }, func(err error) {
+			if err != nil {
+				s.error = err.Error()
+				return
+			}
+			s.palettes[name] = palette
+			s.selected, _ = slices.BinarySearch(s.names, name)
+			s.names = slices.Insert(s.names, s.selected, name)
+			s.error = ""
+			s.mode, s.role, s.colorEdits, s.colorText = themeEditor, 0, false, *paletteRole(&s.pending, 0)
+		})
 	default:
 		if event.Key() == tcell.KeyRune && utf8.RuneCountInString(s.name) < 48 {
 			if !s.nameEdits {
@@ -59,12 +52,15 @@ func (s *Panel) handleThemeName(event *tcell.EventKey) {
 
 func (s *Panel) handleThemeEditor(event *tcell.EventKey) {
 	if event.Key() == tcell.KeyRune && event.Rune() == 's' && !s.colorEdits {
-		if err := theme.Save(s.names[s.selected], s.pending); err != nil {
-			debug.Failure("theme save", debug.IO)
-			s.error = err.Error()
-		} else {
+		name, palette := s.names[s.selected], s.pending
+		s.run(func(context.Context) error { return theme.Save(name, palette) }, func(err error) {
+			if err != nil {
+				s.error = err.Error()
+				return
+			}
+			s.palettes[name] = palette
 			s.error = "Saved"
-		}
+		})
 		return
 	}
 	switch event.Key() {

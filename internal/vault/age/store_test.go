@@ -66,6 +66,9 @@ func TestProtectedVaultLifecycleAndRecovery(t *testing.T) {
 	if err := restored.Write(ctx, got); err != nil {
 		t.Fatal(err)
 	}
+	if err := restored.Write(ctx, got); !errors.Is(err, vault.ErrConflict) {
+		t.Fatalf("stale ciphertext revision: %v", err)
+	}
 	got, err = restored.Read(ctx, path)
 	if err != nil || got.Authenticator == "" {
 		t.Fatal("encrypted authenticator did not round trip")
@@ -77,11 +80,11 @@ func TestProtectedVaultLifecycleAndRecovery(t *testing.T) {
 	}
 	bulkPath := vault.Path{"hello", "bulk-fixture"}
 	results := s.ImportEntries(ctx, []vault.Entry{{Path: bulkPath, Authenticator: got.Authenticator}}, nil)
-	if len(results) != 1 || !results[0].Created {
+	if len(results) != 1 || !results[0].Created() {
 		t.Fatal("age bulk import failed")
 	}
 	results = s.ImportEntries(ctx, []vault.Entry{{Path: bulkPath, Authenticator: got.Authenticator}}, nil)
-	if results[0].Created || results[0].Uncertain {
+	if results[0] != service.ImportConflict {
 		t.Fatal("age bulk conflict was not preserved")
 	}
 	bulk, err := restored.Read(ctx, bulkPath)

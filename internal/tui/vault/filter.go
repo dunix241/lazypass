@@ -17,6 +17,9 @@ func (s *View) filteredVaultNodes() []vault.Node {
 	if s.searchLoaded {
 		source = s.searchNodes
 	}
+	if s.vaultFilter == "" {
+		return source
+	}
 	needle := strings.ToLower(s.vaultFilter)
 	nodes := make([]vault.Node, 0, len(source))
 	for _, node := range source {
@@ -58,7 +61,7 @@ func (s *View) handleVaultFilterInput(event *tcell.EventKey) {
 }
 
 func (s *View) searchName(node vault.Node) string {
-	if node.Shared {
+	if node.ObjectID != "" || node.Shared {
 		return node.Name
 	}
 	prefix := s.vaultPath.String()

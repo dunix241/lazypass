@@ -3,9 +3,12 @@ package vault
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"lazypass/internal/vault"
+	"lazypass/internal/vault/browsercache"
 	"lazypass/internal/vault/service"
 )
 
@@ -107,4 +110,48 @@ func TestParentNavigationSelectsCachedChildImmediately(t *testing.T) {
 	// Keep this test's provider result empty; completion should not panic when a
 	// selected cached row disappears from the new snapshot.
 	complete(nil)
+}
+
+type accountBrowser struct {
+	memoryVault
+	account string
+}
+
+func (p *accountBrowser) BrowserCacheIdentity(context.Context) (string, error) { return p.account, nil }
+func (p *accountBrowser) List(ctx context.Context, _ vault.Path) ([]vault.Node, error) {
+	if err := vault.CheckExpectedScope(ctx, p.account); err != nil {
+		return nil, err
+	}
+	return []vault.Node{{Kind: vault.EntryNode, Name: p.account, Path: vault.Path{"one"}, ObjectID: "one", ObjectScope: p.account}}, nil
+}
+
+func TestRefreshCannotWriteNewAccountIntoOldCache(t *testing.T) {
+	p := &accountBrowser{account: "first"}
+	cache := &browsercache.Store{Path: filepath.Join(t.TempDir(), "cache.json")}
+	updates := make(chan func(), 1)
+	v := New(Dependencies{Service: service.Service{Provider: p}, Cache: cache, Context: t.Context,
+		Dispatch: func(_ context.Context, update func()) { updates <- update }})
+	load := func() {
+		v.Refresh()
+		select {
+		case f := <-updates:
+			f()
+		case <-time.After(time.Second):
+			t.Fatal("cache binding did not finish")
+		}
+	}
+	load()
+	p.account = "second"
+	v.Refresh()
+	first, err := cache.Scoped("first").Load()
+	if err != nil || len(first[""]) != 1 || first[""][0].ObjectScope != "first" {
+		t.Fatal("old account cache overwritten")
+	}
+	if len(v.vaultNodes) != 0 {
+		t.Fatal("account change retained browser rows")
+	}
+	load()
+	if len(v.vaultNodes) != 1 || v.vaultNodes[0].ObjectScope != "second" {
+		t.Fatal("new account could not rebind")
+	}
 }

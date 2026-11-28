@@ -42,7 +42,7 @@ func applyNodeTypes(destination, source []vault.Node) {
 		if i >= len(destination) {
 			break
 		}
-		if node.Kind != vault.EntryNode || destination[i].Kind != node.Kind || node.Path.String() != destination[i].Path.String() {
+		if node.Kind != vault.EntryNode || destination[i].Kind != node.Kind || vault.NodeIdentity(node) != vault.NodeIdentity(destination[i]) {
 			continue
 		}
 		destination[i].EntryType = node.EntryType

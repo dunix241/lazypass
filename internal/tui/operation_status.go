@@ -7,12 +7,11 @@ import (
 
 	"lazypass/internal/tui/notification"
 	"lazypass/internal/tui/shared"
-	vaultui "lazypass/internal/tui/vault"
 )
 
 // Progress is emitted just before an operation is submitted. Bind that status
 // to the submission, not to whichever notification happens to arrive next.
-func (s *screen) statusOperationRunner(run vaultui.OperationRunner, active func() bool) (func(string), vaultui.OperationRunner) {
+func (s *screen) statusOperationRunner(run shared.OperationRunner, active func() bool) (func(string), shared.OperationRunner) {
 	var pending string
 	progress := func(text string) {
 		if !active() {

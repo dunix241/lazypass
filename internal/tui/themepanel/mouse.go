@@ -7,6 +7,9 @@ import (
 )
 
 func (s *Panel) HandleMouse(action tview.MouseAction, event *tcell.EventMouse, frame shared.Frame) {
+	if s.busy {
+		return
+	}
 	r := themePanelRect(frame.Viewport)
 	if r.W < 28 || r.H < 8 {
 		return

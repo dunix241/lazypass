@@ -42,7 +42,7 @@ func (s snapshot) listFolders(path vault.Path) ([]vault.Node, error) {
 	case 1:
 		nodes = append(nodes, vault.Node{Name: "No Folder", Path: vault.Path{"Folders", noFolderID}, Kind: vault.FolderNode, Protected: true})
 		for _, folder := range s.folders {
-			nodes = append(nodes, vault.Node{Name: folder.Name, Path: vault.Path{"Folders", folder.ID}, Kind: vault.FolderNode})
+			nodes = append(nodes, vault.Node{ObjectID: folder.ID, ObjectScope: s.objectScope, Name: folder.Name, Path: vault.Path{"Folders", folder.ID}, Kind: vault.FolderNode})
 		}
 	case 2:
 		folderID, err := s.folderID(path[1])
@@ -54,7 +54,7 @@ func (s snapshot) listFolders(path vault.Path) ([]vault.Node, error) {
 				if entry.FolderID != folderID || entry.Type < 1 || entry.Type > 5 {
 					continue
 				}
-				nodes = append(nodes, vault.Node{Name: entry.Name, Path: vault.Path{"Folders", path[1], entry.ID}, Kind: vault.EntryNode, EntryType: entryType(entry.Type), TypeKnown: true, Shared: entry.OrganizationID != ""})
+				nodes = append(nodes, s.entryNode(entry, vault.Path{"Folders", path[1], entry.ID}))
 			}
 		}
 	default:

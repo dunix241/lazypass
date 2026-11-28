@@ -30,12 +30,34 @@ type dependencies struct {
 // Copy writes text to the client's terminal clipboard remotely, or the best
 // available host/terminal destination locally.
 func Copy(text string) error {
+	return copyExpiring(text, nil)
+}
+
+// SessionCopy expires supported local copies after 30 seconds while this process
+// remains alive. OSC52 has no safe read/compare operation and is excluded.
+func SessionCopy() (func(string) error, func()) {
+	expiry := &ExpiringCopy{}
+	return func(text string) error { return copyExpiring(text, expiry) }, expiry.Close
+}
+
+func copyExpiring(text string, expiry *ExpiringCopy) error {
+	remember := func(read func() (string, error), clear func() error) {
+		if expiry != nil {
+			expiry.Remember(text, 30*time.Second, read, clear)
+		}
+	}
 	return copyWith(text, dependencies{
 		android:  runtime.GOOS == "android",
 		wayland:  os.Getenv("WAYLAND_DISPLAY") != "",
 		remote:   remoteSession(os.Getenv),
 		terminal: copyTerminal,
-		native:   clipboard.WriteAll,
+		native: func(value string) error {
+			err := clipboard.WriteAll(value)
+			if err == nil {
+				remember(clipboard.ReadAll, func() error { return clipboard.WriteAll("") })
+			}
+			return err
+		},
 		lookPath: exec.LookPath,
 		run: func(name string, args []string, text string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -45,6 +67,34 @@ func Copy(text string) error {
 			err := cmd.Run()
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if err == nil && expiry != nil {
+				reader := ""
+				readArgs := []string{}
+				switch name {
+				case "wl-copy":
+					reader = "wl-paste"
+					readArgs = []string{"--no-newline"}
+				case "xclip":
+					reader = "xclip"
+					readArgs = []string{"-selection", "clipboard", "-o"}
+				case "termux-clipboard-set":
+					reader = "termux-clipboard-get"
+				}
+				if reader != "" {
+					remember(func() (string, error) {
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						defer cancel()
+						data, err := exec.CommandContext(ctx, reader, readArgs...).Output()
+						return string(data), err
+					}, func() error {
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						defer cancel()
+						cmd := exec.CommandContext(ctx, name, args...)
+						cmd.Stdin = strings.NewReader("")
+						return cmd.Run()
+					})
+				}
 			}
 			return err
 		},

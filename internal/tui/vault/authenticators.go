@@ -69,7 +69,7 @@ func (s *View) TickAuthenticators(ctx context.Context) {
 			if node.Kind != vault.EntryNode || (node.TypeKnown && node.EntryType != vault.LoginEntry) {
 				continue
 			}
-			id := node.Path.String()
+			id := vault.NodeIdentity(node)
 			if state.pending[id] != nil {
 				continue
 			}
@@ -97,10 +97,12 @@ func (s *View) TickAuthenticators(ctx context.Context) {
 			state.pending[id] = cancel
 			generation := state.generation
 			provider := s.vault
-			cache := s.deps.Cache
+			cache := s.cache
 			path := append(vault.Path(nil), node.Path...)
 			go func() {
 				load := func(request context.Context) error {
+					request = vault.WithExpectedObject(request, node.ObjectID)
+					request = vault.WithExpectedScope(request, node.ObjectScope)
 					var err error
 					if row.loaded {
 						err = provider.RefreshAuthenticator(request, path, &row.value)
@@ -108,7 +110,7 @@ func (s *View) TickAuthenticators(ctx context.Context) {
 						row.value, err = provider.LoadAuthenticator(request, path)
 					}
 					if request.Err() == nil && work.Err() == nil && (err == nil || errors.Is(err, service.ErrEmptyCopy)) {
-						_ = cache.MarkAuthenticator(path, err == nil)
+						_ = cache.MarkAuthenticator(node, err == nil)
 					}
 					return err
 				}
@@ -119,12 +121,12 @@ func (s *View) TickAuthenticators(ctx context.Context) {
 					}
 					delete(s.authenticators.pending, id)
 					if err == nil {
-						s.markAuthenticator(path, true)
+						s.markAuthenticator(id, true)
 						row.loaded = true
 						row.retry = time.Time{}
 					} else {
 						if errors.Is(err, service.ErrEmptyCopy) {
-							s.markAuthenticator(path, false)
+							s.markAuthenticator(id, false)
 						}
 						row.value = service.Authenticator{}
 						row.loaded = false
@@ -142,10 +144,8 @@ func (s *View) TickAuthenticators(ctx context.Context) {
 					}
 					if errors.Is(err, vault.ErrPromptRequired) && !s.authenticators.promptDeclined && s.deps.RunOperation != nil {
 						s.deps.RunOperation.Execute(s.deps.RunPrompted, func(request context.Context) error {
-							request, stop := context.WithCancel(request)
+							request, stop := operationContext(request, work)
 							defer stop()
-							unregister := context.AfterFunc(work, stop)
-							defer unregister()
 							if work.Err() != nil {
 								return context.Canceled
 							}
@@ -179,9 +179,9 @@ func authenticatorRetryDelay(err error) time.Duration {
 	}
 }
 
-func authenticatorVisible(path string, nodes []vault.Node) bool {
+func authenticatorVisible(id string, nodes []vault.Node) bool {
 	for _, node := range nodes {
-		if node.Path.String() == path {
+		if vault.NodeIdentity(node) == id {
 			return true
 		}
 	}
@@ -189,7 +189,7 @@ func authenticatorVisible(path string, nodes []vault.Node) bool {
 }
 
 func (s *View) authenticatorChip(node vault.Node, card shared.Rect, now time.Time) (shared.Rect, string, int) {
-	row := s.authenticators.rows[node.Path.String()]
+	row := s.authenticators.rows[vault.NodeIdentity(node)]
 	code, remaining := row.value.Current(now)
 	if code == "" && node.HasAuthenticator && (row.retry.IsZero() || now.After(row.retry)) && card.W >= 24 {
 		return shared.Rect{X: card.X + card.W - 2 - 10, W: 10, H: 1}, "Loading…", 0
@@ -209,11 +209,10 @@ func (s *View) authenticatorChip(node vault.Node, card shared.Rect, now time.Tim
 	return shared.Rect{X: card.X + card.W - 2 - validityWidth - width, W: width, H: 1}, code, remaining
 }
 
-func (s *View) markAuthenticator(path vault.Path, present bool) {
-	key := path.String()
+func (s *View) markAuthenticator(id string, present bool) {
 	for _, nodes := range [][]vault.Node{s.vaultNodes, s.searchNodes, s.cachedLocations[s.vaultPath.String()]} {
 		for i := range nodes {
-			if nodes[i].Path.String() == key {
+			if vault.NodeIdentity(nodes[i]) == id {
 				nodes[i].HasAuthenticator = present
 			}
 		}

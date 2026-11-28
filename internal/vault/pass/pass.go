@@ -3,6 +3,8 @@ package pass
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -151,11 +153,21 @@ func (p *Provider) Read(ctx context.Context, path vault.Path) (vault.Entry, erro
 		logPathFailure("pass show", err)
 		return vault.Entry{}, err
 	}
-	output, err := p.run(ctx, append([]string{"show", "--"}, path.String()), nil)
+	revision, err := p.ciphertextRevision(path)
 	if err != nil {
 		return vault.Entry{}, err
 	}
+	output, err := p.run(ctx, append([]string{"show", "--"}, path.String()), nil)
+	defer clear(output)
+	if err != nil {
+		return vault.Entry{}, err
+	}
+	// pass opens the file independently. Reject a replacement during decryption.
+	if err := p.checkRevision(path, revision); err != nil {
+		return vault.Entry{}, err
+	}
 	entry, err := vault.DecodeEntry(path, string(output))
+	entry.Revision = revision
 	if err != nil {
 		debug.Failure("pass decode", debug.Invalid)
 	}
@@ -175,11 +187,48 @@ func (p *Provider) Write(ctx context.Context, entry vault.Entry) error {
 		debug.Failure("pass encode", debug.Invalid)
 		return err
 	}
+	if entry.Revision != "" {
+		if err := p.checkRevision(entry.Path, entry.Revision); err != nil {
+			return err
+		}
+	}
 	_, err = p.run(ctx, append([]string{"insert", "--multiline", "--force", "--"}, entry.Path.String()), strings.NewReader(encoded))
 	if err == nil && p.WriteMetadata(ctx, entry.Path, entry.Type) != nil {
 		return vault.SavedWarning{}
 	}
 	return err
+}
+
+func (p *Provider) ciphertextRevision(path vault.Path) (string, error) {
+	if err := p.safeEntry(path, true); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(p.storeDir())
+	if err != nil {
+		return "", vault.ErrUnavailable
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.FromSlash(path.String()) + ".gpg")
+	if err != nil {
+		return "", vault.ErrUnavailable
+	}
+	defer f.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, f); err != nil {
+		return "", vault.ErrUnavailable
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func (p *Provider) checkRevision(path vault.Path, expected string) error {
+	revision, err := p.ciphertextRevision(path)
+	if err != nil {
+		return err
+	}
+	if revision != expected {
+		return vault.ErrConflict
+	}
+	return nil
 }
 
 func (p *Provider) Delete(ctx context.Context, path vault.Path) error {
@@ -197,8 +246,11 @@ func (p *Provider) Delete(ctx context.Context, path vault.Path) error {
 	defer cleanup()
 	_, err = p.run(ctx, append([]string{"rm", "--force", "--"}, path.String()), nil)
 	if err == nil {
-		if metaErr := metadata.Remove(p.storeDir(), path, false); metaErr == nil {
-			_ = p.commitMetadata(ctx)
+		if metaErr := metadata.Remove(p.storeDir(), path, false); metaErr != nil {
+			return vault.SavedWarning{Message: "Entry deleted, but metadata cleanup durability could not be confirmed"}
+		}
+		if metaErr := p.commitMetadata(ctx); metaErr != nil {
+			return vault.SavedWarning{Message: "Entry deleted, but metadata commit failed"}
 		}
 	}
 	return err

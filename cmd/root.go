@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 
 	"lazypass/internal/app"
 	"lazypass/internal/build"
@@ -106,10 +105,13 @@ func init() {
 		return err
 	}})
 	vaultCommand.AddCommand(metadataCommand)
+	show := &cobra.Command{Use: "show <path>", Short: "Show redacted entry metadata", Args: cobra.ExactArgs(1), RunE: runVaultShow}
+	show.Flags().Bool("reveal", false, "include sensitive values in output")
+	show.Flags().String("format", "text", "output format: text or json")
+	vaultCommand.AddCommand(show)
 	vaultCommand.AddCommand(
 		&cobra.Command{Use: "status", Short: "Show vault provider setup status", Args: cobra.NoArgs, RunE: runVaultStatus},
 		&cobra.Command{Use: "list [path]", Short: "List vault folders and entries", Args: cobra.MaximumNArgs(1), RunE: runVaultList},
-		&cobra.Command{Use: "show <path>", Short: "Show entry metadata", Args: cobra.ExactArgs(1), RunE: runVaultShow},
 		&cobra.Command{Use: "store <path>", Short: "Store a password read from stdin", Args: cobra.ExactArgs(1), RunE: runVaultStore},
 		&cobra.Command{Use: "copy <path>", Short: "Copy an entry password", Args: cobra.ExactArgs(1), RunE: runVaultCopy},
 		&cobra.Command{Use: "sync", Short: "Explicitly pull and push the vault Git store", Args: cobra.NoArgs, RunE: runVaultSync},
@@ -152,6 +154,8 @@ func runVaultTUI(cmd *cobra.Command, _ []string) error {
 }
 
 func runTUIRoute(cmd *cobra.Command, route tui.Route) error {
+	copyValue, closeClipboard := clipboard.SessionCopy()
+	defer closeClipboard()
 	cfg, path, err := loadResolved(cmd)
 	if err != nil {
 		return err
@@ -173,7 +177,7 @@ func runTUIRoute(cmd *cobra.Command, route tui.Route) error {
 		if err != nil {
 			return err
 		}
-		item := tui.NamedVault{Name: entry.Name, Service: service.Service{Provider: p, Copy: clipboard.Copy}}
+		item := tui.NamedVault{Name: entry.Name, Service: service.Service{Provider: p, Copy: copyValue}}
 		if entry.Name == selected {
 			vaults = append([]tui.NamedVault{item}, vaults...)
 		} else {
@@ -185,7 +189,7 @@ func runTUIRoute(cmd *cobra.Command, route tui.Route) error {
 			return usage(fmt.Errorf("vault not found"))
 		}
 	}
-	ui := tui.NewApp(cfg.WithOptions(opts), path, clipboard.Copy, tui.WithVaults(vaults), tui.WithInitialRoute(route))
+	ui := tui.NewApp(cfg.WithOptions(opts), path, copyValue, tui.WithVaults(vaults), tui.WithInitialRoute(route))
 	if err := ui.Init(); err != nil {
 		return err
 	}
@@ -212,52 +216,51 @@ func runGenerate(cmd *cobra.Command, _ []string) error {
 	if cmd.Flags().Lookup("count") != nil {
 		count = mustInt(cmd, "count")
 	}
-	results, err := app.Generate(opts, count)
-	if err != nil {
-		debug.Failure("generator cli", debug.Unknown)
-		return usage(err)
+	if count < 1 {
+		return usage(errors.New("count must be at least 1"))
 	}
 	format := "text"
 	if cmd.Flags().Lookup("format") != nil {
 		format = mustString(cmd, "format")
 	}
-	if err := writeResults(cmd, results, format); err != nil {
-		return usage(err)
+	write, err := resultWriter(cmd.OutOrStdout(), format)
+	if err != nil {
+		return err
+	}
+	copyFirst := mustBool(cmd, "copy")
+	var first string
+	if err := app.Generate(cmd.Context(), opts, count, func(result app.Result) error {
+		if copyFirst && first == "" {
+			first = result.Password
+		}
+		return write(result)
+	}); err != nil {
+		return err
 	}
 
 	noSave := cmd.Flags().Lookup("no-save") != nil && mustBool(cmd, "no-save")
 	if hasOptionOverrides(cmd) && !noSave {
-		if err := cfg.WithOptions(opts).Save(path); err != nil {
+		if _, err := config.Update(path, func(c *config.Config) { *c = c.WithOptions(opts) }); err != nil {
 			return fmt.Errorf("saving options: %w", err)
 		}
 	}
-	if mustBool(cmd, "copy") {
-		if err := clipboard.Copy(results[0].Password); err != nil {
+	if copyFirst {
+		if err := clipboard.Copy(first); err != nil {
 			return fmt.Errorf("copying generated password: %w", err)
 		}
 	}
 	return nil
 }
 
-func writeResults(cmd *cobra.Command, results []app.Result, format string) error {
+func resultWriter(w io.Writer, format string) (func(app.Result) error, error) {
 	switch format {
 	case "text":
-		for _, result := range results {
-			if _, err := fmt.Fprintln(cmd.OutOrStdout(), result.Password); err != nil {
-				return err
-			}
-		}
-		return nil
+		return func(r app.Result) error { _, err := fmt.Fprintln(w, r.Password); return err }, nil
 	case "json":
-		encoder := json.NewEncoder(cmd.OutOrStdout())
-		for _, result := range results {
-			if err := encoder.Encode(result); err != nil {
-				return err
-			}
-		}
-		return nil
+		encoder := json.NewEncoder(w)
+		return func(r app.Result) error { return encoder.Encode(r) }, nil
 	default:
-		return fmt.Errorf("invalid format %q: use text or json", format)
+		return nil, usage(fmt.Errorf("invalid format %q: use text or json", format))
 	}
 }
 
@@ -342,7 +345,7 @@ func runVaultStatus(cmd *cobra.Command, _ []string) error {
 			status = "unavailable"
 		}
 	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "provider: %s\nstoreDir: %s\nstatus: %s\n", p.Name(), p.StoreDirectory(), status)
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "provider: %s\nstoreDir: %s\nstatus: %s\n", terminalText(p.Name()), terminalText(p.StoreDirectory()), status)
 	return err
 }
 
@@ -364,7 +367,7 @@ func runVaultList(cmd *cobra.Command, args []string) error {
 		if node.Kind == vault.FolderNode {
 			kind = "folder"
 		}
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", kind, node.Path.String()); err != nil {
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", kind, terminalText(node.Path.String())); err != nil {
 			return err
 		}
 	}
@@ -384,35 +387,11 @@ func runVaultShow(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "path: %s\n", entry.Path.String()); err != nil {
-		return err
+	format := "text"
+	if cmd.Flags().Lookup("format") != nil {
+		format = mustString(cmd, "format")
 	}
-	if entry.Username != "" {
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "username: %s\n", entry.Username); err != nil {
-			return err
-		}
-	}
-	if entry.URL != "" {
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "url: %s\n", entry.URL); err != nil {
-			return err
-		}
-	}
-	if entry.Notes != "" {
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "notes: %s\n", entry.Notes); err != nil {
-			return err
-		}
-	}
-	keys := make([]string, 0, len(entry.Fields))
-	for key := range entry.Fields {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", key, entry.Fields[key]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeVaultEntry(cmd.OutOrStdout(), entry, mustBool(cmd, "reveal"), format)
 }
 
 func runVaultStore(cmd *cobra.Command, args []string) error {
@@ -433,6 +412,7 @@ func runVaultStore(cmd *cobra.Command, args []string) error {
 
 func readVaultPassword(reader io.Reader) (string, error) {
 	data, err := io.ReadAll(io.LimitReader(reader, maxVaultPasswordBytes+1))
+	defer clear(data)
 	if err != nil {
 		return "", fmt.Errorf("reading password: %w", err)
 	}

@@ -26,6 +26,31 @@ type fakeCall struct {
 
 type fakeExitError struct{ code int }
 
+func TestEditRejectsChangedCiphertextBeforeInsert(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "item.gpg")
+	if err := os.WriteFile(file, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := &fakeRunner{fn: func(_ context.Context, args []string, _ string, _ []string) ([]byte, error) {
+		if args[0] != "show" {
+			t.Fatal("stale edit reached native write")
+		}
+		return []byte("fixture"), nil
+	}}
+	p := New(dir, r)
+	entry, err := p.Read(context.Background(), vault.Path{"item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Write(context.Background(), entry); !errors.Is(err, vault.ErrConflict) {
+		t.Fatalf("stale save: %v", err)
+	}
+}
+
 func TestNoninteractiveRunUsesCacheWithoutPrompt(t *testing.T) {
 	t.Setenv("PASSWORD_STORE_GPG_OPTS", "--trust-model always")
 	r := &fakeRunner{fn: func(_ context.Context, _ []string, _ string, env []string) ([]byte, error) {

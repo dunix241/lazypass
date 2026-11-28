@@ -56,6 +56,7 @@ func TestMarkIdentityDoesNotCollideForLocalReservedNames(t *testing.T) {
 		t.Fatal("local paths collapsed into provider identity")
 	}
 	first.Shared, second.Shared = true, true
+	first.ObjectID, second.ObjectID = "entry", "entry"
 	if markID(first) != markID(second) {
 		t.Fatal("shared references not deduplicated")
 	}
@@ -69,13 +70,14 @@ func TestFolderAndEntryWithSamePathHaveIndependentStaging(t *testing.T) {
 	}
 	for _, move := range []bool{false, true} {
 		v := New(Dependencies{})
-		v.transfer = transferState{nodes: []vault.Node{folder}, move: move}
+		v.transfer = transferState{move: move}
+		v.transfer.setNodes([]vault.Node{folder})
 		v.marks = map[string]bool{markID(folder): true}
-		if !v.stagedEntry(folder) || v.stagedEntry(entry) || v.marks[markID(entry)] {
+		if !v.transfer.stagedIDs[markID(folder)] || v.transfer.stagedIDs[markID(entry)] || v.marks[markID(entry)] {
 			t.Fatal("folder staging or mark leaked onto same-name entry")
 		}
-		v.transfer.nodes = []vault.Node{entry}
-		if v.stagedEntry(folder) || !v.stagedEntry(entry) {
+		v.transfer.setNodes([]vault.Node{entry})
+		if v.transfer.stagedIDs[markID(folder)] || !v.transfer.stagedIDs[markID(entry)] {
 			t.Fatal("entry staging leaked onto same-name folder")
 		}
 	}

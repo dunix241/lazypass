@@ -56,23 +56,27 @@ func (s *View) refresh(selectPath string) {
 	knownAuthenticators := make(map[string]bool)
 	for _, node := range s.vaultNodes {
 		if node.HasAuthenticator {
-			knownAuthenticators[node.Path.String()] = true
+			knownAuthenticators[vault.NodeIdentity(node)] = true
 		}
 	}
 	_, hasCachedLocation := s.cachedLocations[path.String()]
 	s.loading = len(s.vaultNodes) == 0 && !hasCachedLocation
 	s.refreshing = !s.loading
 	var nodes []vault.Node
+	cache, scope := s.cache, s.cacheScope
 	s.deps.RunOperation.Execute(s.deps.RunPrompted, func(ctx context.Context) error {
+		if scope != "" {
+			ctx = vault.WithExpectedScope(ctx, scope)
+		}
 		var err error
 		nodes, err = s.vault.List(ctx, path)
-		if _, native := s.vault.Provider.(vault.CodeGenerator); !native {
+		if !s.vault.Operations().NativeCodes {
 			for i := range nodes {
-				nodes[i].HasAuthenticator = nodes[i].HasAuthenticator || knownAuthenticators[nodes[i].Path.String()]
+				nodes[i].HasAuthenticator = nodes[i].HasAuthenticator || knownAuthenticators[vault.NodeIdentity(nodes[i])]
 			}
 		}
-		if err == nil && s.deps.Cache != nil {
-			if cacheErr := s.deps.Cache.Save(path, nodes); cacheErr != nil {
+		if err == nil && cache != nil {
+			if cacheErr := cache.Save(path, nodes); cacheErr != nil {
 				debug.Failure("browser cache save", debug.IO)
 			}
 		}
@@ -91,6 +95,16 @@ func (s *View) refresh(selectPath string) {
 			}
 		}()
 		if err != nil {
+			if scope != "" && (errors.Is(err, vault.ErrConflict) || errors.Is(err, vault.ErrUninitialized)) {
+				s.Deactivate()
+				s.ClearStagedTransfers()
+				s.browserState = browserState{loadGeneration: generation + 1, searchGeneration: s.searchGeneration}
+				if errors.Is(err, vault.ErrConflict) {
+					s.vaultError = "Vault account changed; refresh to load it"
+					return
+				}
+				hasCachedLocation = false
+			}
 			if s.vault.Provider == nil {
 				return
 			}
@@ -102,6 +116,7 @@ func (s *View) refresh(selectPath string) {
 			}
 			var recovery vault.RecoveryCommand
 			if s.deps.NotifyRecovery != nil && errors.As(err, &recovery) {
+				s.vaultError = message
 				s.deps.NotifyRecovery(message, recovery.RecoveryCommand())
 				return
 			}
@@ -119,7 +134,7 @@ func (s *View) refresh(selectPath string) {
 			selectPath = current.Path.String()
 		}
 		s.vaultNodes = nodes
-		if err == nil && !s.vaultFiltering {
+		if err == nil && !s.vaultFiltering && len(s.marks) > 0 {
 			present := make(map[string]bool, len(nodes))
 			for _, node := range nodes {
 				present[markID(node)] = true
@@ -199,11 +214,11 @@ func (s *View) loadBrowserCache(selectPath string) bool {
 	provider := s.vault.Provider
 	go func() {
 		var err error
+		var scope string
 		if identity, ok := provider.(vault.BrowserCacheIdentity); ok {
-			var account string
-			account, err = identity.BrowserCacheIdentity(ctx)
-			if err == nil {
-				cache = cache.Scoped(account)
+			scope, err = identity.BrowserCacheIdentity(ctx)
+			if err == nil && scope != "" {
+				cache = cache.Scoped(scope)
 			} else {
 				cache = nil
 			}
@@ -214,7 +229,7 @@ func (s *View) loadBrowserCache(selectPath string) bool {
 		}
 		s.deps.Dispatch(ctx, func() {
 			s.cacheLoading = false
-			s.deps.Cache = cache
+			s.cache, s.cacheScope = cache, scope
 			if err == nil {
 				s.cachedLocations = locations
 				for parent, nodes := range locations {
@@ -228,6 +243,9 @@ func (s *View) loadBrowserCache(selectPath string) bool {
 				debug.Failure("browser cache load", debug.IO)
 			}
 			s.refresh(selectPath)
+			if cache == nil {
+				s.cacheLoaded = false
+			}
 		})
 	}()
 	return true
@@ -310,20 +328,18 @@ func (s *View) copyEntry(authenticator bool) {
 	s.progress("Copying…")
 	provider := s.vault
 	s.deps.RunOperation.Execute(s.deps.RunPrompted, func(ctx context.Context) error {
-		ctx, stop := context.WithCancel(ctx)
+		ctx, stop := operationContext(ctx, copyContext)
 		defer stop()
-		unregister := context.AfterFunc(copyContext, stop)
-		defer unregister()
 		if copyContext.Err() != nil {
 			return context.Canceled
 		}
 		if authenticator {
-			return provider.CopyAuthenticator(ctx, node.Path)
+			return provider.CopyNodeAuthenticator(ctx, node, copyContext)
 		}
 		if node.Kind == vault.FolderNode {
 			return provider.CopyName(ctx, node.Name, copyContext)
 		}
-		return provider.CopyPassword(ctx, node.Path, copyContext)
+		return provider.CopyNodePassword(ctx, node, copyContext)
 	}, func(err error) {
 		cancel()
 		s.copyCancel = nil

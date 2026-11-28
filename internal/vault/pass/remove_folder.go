@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"lazypass/internal/util"
 	"lazypass/internal/vault"
 	"lazypass/internal/vault/unfiled"
 )
@@ -57,6 +58,9 @@ func (p *Provider) RemoveFolder(ctx context.Context, path vault.Path) error {
 	if err := r.Remove(path.String()); err != nil && !os.IsNotExist(err) {
 		return &unfiled.MoveFailure{Err: err}
 	}
+	if err := util.SyncRootParent(r, path.String()); err != nil {
+		return &unfiled.MoveFailure{Err: err}
+	}
 	if err := p.commitMetadata(ctx); err != nil {
 		return vault.SavedWarning{}
 	}
@@ -71,6 +75,9 @@ func (p *Provider) removeFolderPolicy(ctx context.Context, r *os.Root, store str
 		return &unfiled.MoveFailure{Err: err}
 	}
 	if err := r.Remove(policy); err != nil {
+		return &unfiled.MoveFailure{Err: err}
+	}
+	if err := util.SyncRootParent(r, policy); err != nil {
 		return &unfiled.MoveFailure{Err: err}
 	}
 

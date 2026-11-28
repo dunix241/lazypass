@@ -8,30 +8,40 @@ import (
 	"lazypass/internal/tui/input"
 	"lazypass/internal/tui/shared"
 	"lazypass/internal/vault"
+	"lazypass/internal/vault/service"
 	"slices"
-	"strings"
 )
 
 type transferState struct {
+	stagedIDs       map[string]bool
 	ownershipDialog *shared.Confirmation
-	ownershipChange bool
+	batch           *service.TransferBatch
+	consent         service.TransferConsent
 	nodes           []vault.Node
 	move            bool
 	busy            bool
 	conflict        bool
 	rename          bool
 	editor          input.Editor
-	destination     vault.Path
 	index           int
 	names           []string
-	skipped         map[int]bool
 	cancel          context.CancelFunc
 	blocked         bool
 }
 
 func (s *View) HasStagedTransfers() bool { return len(s.transfer.nodes) > 0 }
 
-func (s *View) ClearStagedTransfers() { s.transfer.nodes = nil }
+func (s *View) ClearStagedTransfers() { s.transfer.setNodes(nil) }
+
+func (t *transferState) setNodes(nodes []vault.Node) {
+	t.nodes, t.stagedIDs = nodes, nil
+	if len(nodes) != 0 {
+		t.stagedIDs = make(map[string]bool, len(nodes))
+		for _, node := range nodes {
+			t.stagedIDs[markID(node)] = true
+		}
+	}
+}
 
 func (s *View) CancelTransfer() {
 	s.transfer.ownershipDialog = nil
@@ -52,61 +62,52 @@ func (s *View) stageTransfer(move bool) {
 	if s.deleting || s.transfer.busy {
 		return
 	}
-	if _, ok := s.vault.Provider.(vault.EntryTransfer); !ok {
-		s.notify(shared.Warning, "Entry transfers unavailable")
-		return
-	}
 	var nodes []vault.Node
 	seen := map[string]bool{}
-	for _, node := range s.vaultDisplayNodes() {
-		id := markID(node)
-		if s.markable(node) && s.marks[id] && !seen[id] {
-			node.Path = slices.Clone(node.Path)
-			nodes = append(nodes, node)
-			seen[id] = true
+	if len(s.marks) != 0 {
+		for _, node := range s.vaultDisplayNodes() {
+			id := markID(node)
+			if s.marks[id] && !seen[id] && s.markable(node) {
+				nodes = append(nodes, node)
+				seen[id] = true
+			}
 		}
 	}
 	if len(nodes) == 0 {
 		if node, ok := s.selectedVaultNode(); ok && s.markable(node) {
-			node.Path = slices.Clone(node.Path)
 			nodes = append(nodes, node)
+			seen[markID(node)] = true
 		}
 	}
 	if len(nodes) == 0 {
 		return
 	}
-	if s.transfer.move == move && !s.transfer.blocked {
-		remaining := slices.Clone(s.transfer.nodes)
-		for _, node := range nodes {
-			id := markID(node)
-			index := slices.IndexFunc(remaining, func(staged vault.Node) bool { return markID(staged) == id })
-			if index >= 0 {
-				remaining = slices.Delete(remaining, index, index+1)
+	if s.transfer.move == move && !s.transfer.blocked && len(s.transfer.nodes) != 0 {
+		remaining := make([]vault.Node, 0, len(s.transfer.nodes)+len(nodes))
+		for _, staged := range s.transfer.nodes {
+			id := markID(staged)
+			if seen[id] {
+				delete(seen, id)
 			} else {
+				remaining = append(remaining, staged)
+			}
+		}
+		for _, node := range nodes {
+			if seen[markID(node)] {
 				remaining = append(remaining, node)
 			}
 		}
 		nodes = remaining
 	}
-	// A staged folder owns its descendants, even when they were staged earlier
-	// from search results or another location.
-	staged := nodes
-	hierarchy, providerHierarchy := s.vault.Provider.(vault.TransferHierarchy)
-	nodes = slices.DeleteFunc(slices.Clone(nodes), func(node vault.Node) bool {
-		for _, parent := range staged {
-			if providerHierarchy {
-				if hierarchy.TransferContains(parent, node) {
-					return true
-				}
-				continue
-			}
-			if parent.Kind == vault.FolderNode && strings.HasPrefix(node.Path.String(), parent.Path.String()+"/") {
-				return true
-			}
+	nodes = s.vault.NormalizeTransferSelection(nodes)
+	for _, node := range nodes {
+		if !s.vault.SupportsTransfer(node.Kind) {
+			s.notify(shared.Warning, "Selected item transfers unavailable")
+			return
 		}
-		return false
-	})
-	s.transfer = transferState{nodes: nodes, move: move}
+	}
+	s.transfer = transferState{move: move}
+	s.transfer.setNodes(nodes)
 }
 
 func (s *View) pasteEntries() {
@@ -122,14 +123,16 @@ func (s *View) pasteEntries() {
 		s.notify(shared.Warning, "Leave search before pasting into a folder")
 		return
 	}
-	t.destination = slices.Clone(s.vaultPath)
+	destination := slices.Clone(s.vaultPath)
 	t.names = make([]string, len(t.nodes))
+	t.index = 0
+	t.consent = service.TransferConsent{}
+	requests := make([]service.TransferRequest, len(t.nodes))
 	for i, node := range t.nodes {
 		t.names[i] = node.Name
+		requests[i] = service.TransferRequest{Source: node, Destination: destination, Name: node.Name, Move: t.move}
 	}
-	t.index = 0
-	t.ownershipChange = false
-	t.skipped = map[int]bool{}
+	t.batch = s.vault.NewTransferBatch(requests)
 	s.checkPaste()
 }
 
@@ -138,45 +141,30 @@ func (s *View) checkPaste() {
 	t.busy = true
 	request, cancel := context.WithCancel(context.Background())
 	t.cancel = cancel
+	batch := t.batch
+	var result service.TransferCheckResult
 	// Complete preflight for the entire batch before publishing any entry.
 	s.deps.RunOperation.Execute(s.deps.RunPrompted, func(ctx context.Context) error {
 		ctx, stop := operationContext(ctx, request)
 		defer stop()
-		for ; t.index < len(t.nodes); t.index++ {
-			if err := request.Err(); err != nil {
-				return err
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if t.skipped[t.index] {
-				continue
-			}
-			for j := 0; j < t.index; j++ {
-				if !t.skipped[j] && t.names[j] == t.names[t.index] {
-					return vault.ErrConflict
-				}
-			}
-			if err := s.transferNode(ctx, t.nodes[t.index], t.destination, t.names[t.index], t.move, true); err != nil {
-				return err
-			}
-			if inspector, ok := s.vault.Provider.(vault.OwnershipTransferInspector); ok && t.nodes[t.index].Kind == vault.EntryNode {
-				changed, err := inspector.ChangesOwnership(ctx, t.nodes[t.index].Path, t.destination, t.move)
-				if err != nil {
-					return err
-				}
-				t.ownershipChange = t.ownershipChange || changed
-			}
+		if err := request.Err(); err != nil {
+			return err
 		}
-		return nil
+		var err error
+		result, err = batch.Check(ctx)
+		return err
 	}, func(err error) {
 		canceled := request.Err() != nil
 		cancel()
+		if t.batch != batch {
+			return
+		}
 		t.cancel = nil
 		t.busy = false
 		if canceled {
 			return
 		}
+		t.index = result.Index
 		if errors.Is(err, vault.ErrConflict) {
 			t.conflict = true
 			t.rename = false
@@ -187,8 +175,12 @@ func (s *View) checkPaste() {
 			s.notify(shared.Error, storeErrorMessage(err))
 			return
 		}
-		if t.ownershipChange {
-			t.ownershipDialog = shared.NewConfirmation(shared.ConfirmationOptions{Title: "Transfer ownership", Message: "Pasting these personal items transfers ownership to the destination organization. Moving them back to personal ownership is not supported.", ConfirmLabel: "transfer", OnConfirm: func() { t.ownershipDialog = nil; s.executePaste() }, OnCancel: func() { t.ownershipDialog = nil }})
+		if result.Requirements.ChangesOwnership {
+			t.ownershipDialog = shared.NewConfirmation(shared.ConfirmationOptions{Title: "Transfer ownership", Message: "Pasting these personal items transfers ownership to the destination organization. Moving them back to personal ownership is not supported.", ConfirmLabel: "transfer", OnConfirm: func() {
+				t.ownershipDialog = nil
+				t.consent = batch.Consent()
+				s.executePaste()
+			}, OnCancel: func() { t.ownershipDialog = nil }})
 			return
 		}
 		s.executePaste()
@@ -200,51 +192,46 @@ func (s *View) executePaste() {
 	t.busy = true
 	request, cancel := context.WithCancel(context.Background())
 	t.cancel = cancel
-	completed := map[int]bool{}
-	var warning error
-	index := 0
+	batch, consent := t.batch, t.consent
+	var result service.TransferResult
 	s.progress("Pasting entries…")
 	s.deps.RunOperation.Execute(s.deps.RunPrompted, func(ctx context.Context) error {
 		ctx, stop := operationContext(ctx, request)
 		defer stop()
-		for ; index < len(t.nodes); index++ {
-			if err := request.Err(); err != nil {
-				return err
-			}
-			if t.skipped[index] {
-				continue
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			err := s.transferNode(ctx, t.nodes[index], t.destination, t.names[index], t.move, false)
-			var saved vault.SavedWarning
-			if errors.As(err, &saved) {
-				completed[index] = true
-				warning = err
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			completed[index] = true
+		if err := request.Err(); err != nil {
+			return err
 		}
-		return nil
+		var err error
+		result, err = batch.Execute(ctx, consent, request)
+		return err
 	}, func(err error) {
 		canceled := request.Err() != nil
 		cancel()
+		if t.batch != batch {
+			return
+		}
 		t.cancel = nil
 		t.busy = false
+		completed := 0
+		var warning error
+		for _, item := range result.Items {
+			if item.Status == service.TransferCompleted {
+				completed++
+			}
+			if item.Warning != nil {
+				warning = item.Warning
+			}
+		}
 		if t.move {
 			var remaining []vault.Node
 			for i, node := range t.nodes {
-				if !completed[i] {
+				if i >= len(result.Items) || result.Items[i].Status != service.TransferCompleted {
 					remaining = append(remaining, node)
 				} else {
 					delete(s.marks, markID(node))
 				}
 			}
-			t.nodes = remaining
+			t.setNodes(remaining)
 		}
 		if canceled {
 			t.blocked = true
@@ -253,12 +240,12 @@ func (s *View) executePaste() {
 		if err != nil {
 			// A remote mutation may have succeeded before its response was lost.
 			// Keep unfinished references, but require explicit restaging after review.
-			t.blocked = !errors.Is(err, vault.ErrPromptRequired) && !errors.Is(err, vault.ErrConflict)
+			t.blocked = result.RetryBlocked
 			s.Refresh()
-			s.notify(shared.Error, pasteSummary(len(completed))+"; "+storeErrorMessage(err))
+			s.notify(shared.Error, pasteSummary(completed)+"; "+storeErrorMessage(err))
 			return
 		}
-		s.Reconcile(pasteSummary(len(completed)))
+		s.Reconcile(pasteSummary(completed))
 		if warning != nil {
 			s.notify(shared.Warning, storeErrorMessage(warning))
 		}
@@ -298,6 +285,9 @@ func (s *View) handleTransferKey(event *tcell.EventKey) {
 			if name == "" || (vault.Path{name}).Validate() != nil {
 				return
 			}
+			if err := t.batch.Rename(t.index, name); err != nil {
+				return
+			}
 			t.names[t.index] = name
 			t.conflict = false
 			s.checkPaste()
@@ -311,8 +301,9 @@ func (s *View) handleTransferKey(event *tcell.EventKey) {
 		case 'r':
 			t.rename = true
 		case 's':
-			t.skipped[t.index] = true
-			t.index++
+			if err := t.batch.Skip(t.index); err != nil {
+				return
+			}
 			t.conflict = false
 			s.checkPaste()
 		}
@@ -341,17 +332,4 @@ func (s *View) drawTransfer(screen tcell.Screen, frame shared.Frame) {
 		}
 		drawPopupActions(screen, r, s.conflictActions(), frame.Palette.Muted)
 	})
-}
-
-func (s *View) stagedCut(node vault.Node) bool {
-	return s.transfer.move && s.stagedEntry(node)
-}
-
-func (s *View) stagedEntry(node vault.Node) bool {
-	for _, staged := range s.transfer.nodes {
-		if markID(staged) == markID(node) {
-			return true
-		}
-	}
-	return false
 }

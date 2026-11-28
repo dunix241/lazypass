@@ -34,7 +34,7 @@ func Format(message Message, fallback tcell.Style) Presentation {
 		} else {
 			text.WriteString(" · ")
 		}
-		fmt.Fprintf(&text, "F%d %s", i+2, action.Label)
+		fmt.Fprintf(&text, "<f%d> %s", i+2, action.Label)
 	}
 	return Presentation{Text: text.String(), Style: fallback}
 }

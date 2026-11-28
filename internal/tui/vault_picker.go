@@ -7,6 +7,7 @@ import (
 	vaultui "lazypass/internal/tui/vault"
 	"lazypass/internal/vault"
 	"lazypass/internal/vault/browsercache"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -14,14 +15,14 @@ import (
 
 func (s *screen) activateVault(index int) {
 	s.vaultActivation++
+	s.recoveryStatus = ""
+	s.notifications.Remove("transfer recovery", time.Now())
+	if s.store != nil {
+		s.store.Close()
+	}
 	if s.vault != nil {
 		s.clearOperationStatuses()
-		s.vault.CancelMarkedDelete()
-		s.vault.CancelTransfer()
-		s.vault.ClearMarks()
-		s.vault.ClearAuthenticators()
-		s.vault.CancelCopy()
-		s.vault.CancelSearch()
+		s.vault.Deactivate()
 	}
 	s.vaultIndex = index
 	selected := s.vaults[index]
@@ -55,15 +56,17 @@ func (s *screen) activateVault(index int) {
 					s.notifyRecovery(message, command)
 				}
 			},
-			OpenThemes: s.openThemePanel,
-			OpenAdd:    s.openVaultAdd,
-			OpenEdit:   s.openVaultEdit,
-			Dispatch:   s.dispatch,
+			OpenThemes:   s.openThemePanel,
+			OpenAdd:      s.openVaultAdd,
+			OpenEdit:     s.openVaultEdit,
+			OpenEditNode: func(node vault.Node) { s.openOverlay(storeOverlay, func() bool { return s.store.OpenEditNode(node) }) },
+			Dispatch:     s.dispatch,
 		})
 	}
 	s.vault = s.vaultViews[index]
 	progress, run := s.statusOperationRunner(s.operationRunner(selected.Service.Provider), func() bool { return s.vaultIndex == index && s.overlay == storeOverlay })
-	s.store = vaultui.NewStoreForm(vaultui.StoreDependencies{
+	var store *vaultui.StoreForm
+	store = vaultui.NewStoreForm(vaultui.StoreDependencies{
 		Progress:      progress,
 		Reconcile:     s.vault.Reconcile,
 		LocationLabel: s.vault.LocationLabel,
@@ -74,15 +77,20 @@ func (s *screen) activateVault(index int) {
 				s.notify(level, message)
 			}
 		},
-		Closed:       func() { s.overlay = noOverlay },
+		Closed: func() {
+			if s.store == store {
+				s.overlay = noOverlay
+			}
+		},
 		RunPrompted:  s.runPrompted,
 		RunOperation: run,
 		Saved: func(vault.Path) {
-			if s.route == VaultRoute {
+			if s.route == VaultRoute && s.store == store {
 				s.vault.Refresh()
 			}
 		},
 	})
+	s.store = store
 }
 
 func (s *screen) openVaultPicker() {
@@ -179,19 +187,10 @@ func (s *screen) closeVaults() {
 	s.finishUnlock(unlockReply{err: context.Canceled})
 	for _, view := range s.vaultViews {
 		if view != nil {
-			view.CancelMarkedDelete()
-			view.CancelTransfer()
-			view.ClearMarks()
-			view.ClearAuthenticators()
-			view.CancelCopy()
-			view.CancelSearch()
+			view.Deactivate()
 		}
 	}
-	for _, item := range s.vaults {
-		if locker, ok := item.Service.Provider.(vault.Locker); ok {
-			locker.Lock()
-		}
-	}
+	s.lockProviders()
 	if s.store != nil {
 		s.store.Close()
 	}

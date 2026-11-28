@@ -58,3 +58,19 @@ func TestRecursiveSearchMatchesFolderPathsAndOpensFolder(t *testing.T) {
 		t.Fatal("nested folder did not open")
 	}
 }
+
+func TestSearchFollowsNativeVisualParentAndDisplaysEntryNames(t *testing.T) {
+	parent, child := vault.Path{"Organizations", "org", "parent-id"}, vault.Path{"Organizations", "org", "child-id"}
+	folder := vault.Node{Name: "Projects", Path: child, ObjectID: "child-id", Kind: vault.FolderNode}
+	entry := vault.Node{Name: "Mail", Path: append(child, "entry-id"), ObjectID: "entry-id", Kind: vault.EntryNode}
+	p := &memoryVault{nodes: map[string][]vault.Node{parent.String(): {folder}, child.String(): {entry, {Name: "cycle", Path: parent, Kind: vault.FolderNode}}}}
+	v := New(Dependencies{Service: service.Service{Provider: p}})
+	v.vaultPath = parent
+	v.Refresh()
+	for _, r := range "/mail" {
+		key(v, tcell.KeyRune, r)
+	}
+	if got := v.filteredVaultNodes(); len(got) != 1 || got[0].ObjectID != entry.ObjectID {
+		t.Fatal("search missed entry under flat collection reference")
+	}
+}

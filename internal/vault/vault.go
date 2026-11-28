@@ -97,7 +97,9 @@ const (
 )
 
 type Node struct {
-	HasAuthenticator bool `json:",omitempty"`
+	ObjectID         string `json:",omitempty"`
+	ObjectScope      string `json:",omitempty"`
+	HasAuthenticator bool   `json:",omitempty"`
 	Shared           bool
 	Protected        bool
 	EntryType        EntryType
@@ -107,7 +109,16 @@ type Node struct {
 	Kind             NodeKind
 }
 
+// NodeResolver validates a captured native identity at its browser location.
+// Providers must reject replacements rather than resolve by name alone.
+type NodeResolver interface {
+	ResolveNode(context.Context, Node) (Node, error)
+}
+
 type Entry struct {
+	ObjectID                 string `json:"-"`
+	ObjectScope              string `json:"-"`
+	Revision                 string `json:"-"`
 	Authenticator            string
 	AuthenticatorChanged     bool       `json:"-"`
 	AuthenticatorUnavailable bool       `json:"-"`
@@ -180,7 +191,7 @@ type ContainerActions interface {
 	ContainerAction(Path) (label string, supported bool)
 }
 
-// BrowserCacheIdentity identifies the signed-in account without unlocking it.
+// BrowserCacheIdentity returns the signed-in account's ObjectScope without unlocking.
 type BrowserCacheIdentity interface {
 	BrowserCacheIdentity(context.Context) (string, error)
 }
@@ -196,6 +207,17 @@ type DeletePlan struct {
 type PlannedDeleter interface {
 	PlanDelete(context.Context, Path) (DeletePlan, error)
 	ExecuteDelete(context.Context, DeletePlan) error
+}
+
+// DeleteBehavior describes native container semantics without exposing provider
+// names or browser path conventions to transports.
+type DeleteBehavior struct {
+	Collection  bool
+	RequirePlan bool
+}
+
+type DeleteBehaviorProvider interface {
+	DeleteBehavior(Path) DeleteBehavior
 }
 
 type SyncResult struct {
@@ -289,6 +311,12 @@ type MetadataReader interface {
 }
 
 type SavedWarning struct{ Message string }
+
+// MutationCompleted includes writes whose follow-up metadata or refresh failed.
+func MutationCompleted(err error) bool {
+	var warning SavedWarning
+	return err == nil || errors.As(err, &warning)
+}
 
 func (e SavedWarning) Error() string {
 	if e.Message != "" {

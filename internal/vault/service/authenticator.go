@@ -9,6 +9,10 @@ import (
 )
 
 func (s Service) CopyAuthenticator(ctx context.Context, path vault.Path, guards ...context.Context) error {
+	return s.CopyNodeAuthenticator(ctx, vault.Node{Path: path, Kind: vault.EntryNode}, guards...)
+}
+
+func (s Service) CopyNodeAuthenticator(ctx context.Context, node vault.Node, guards ...context.Context) error {
 	if s.Copy == nil {
 		return ErrClipboard
 	}
@@ -16,7 +20,13 @@ func (s Service) CopyAuthenticator(ctx context.Context, path vault.Path, guards 
 	if err != nil {
 		return err
 	}
-	code, err := s.authenticatorCode(ctx, p, path)
+	node, err = s.resolveNode(ctx, node)
+	if err != nil {
+		return err
+	}
+	ctx = vault.WithExpectedObject(ctx, node.ObjectID)
+	ctx = vault.WithExpectedScope(ctx, node.ObjectScope)
+	code, err := s.authenticatorCode(ctx, p, node.Path)
 	if err != nil {
 		return err
 	}

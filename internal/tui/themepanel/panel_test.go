@@ -1,6 +1,7 @@
 package themepanel
 
 import (
+	"context"
 	"errors"
 	"github.com/gdamore/tcell/v2"
 	"lazypass/internal/theme"
@@ -76,6 +77,26 @@ func TestThemePickerVimNavigation(t *testing.T) {
 	}
 	if p.name != "jk" {
 		t.Fatal("name input consumed j/k as shortcuts")
+	}
+}
+
+func TestThemeCloseDiscardsLateListing(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	p, _ := newPanel()
+	var jobs []func()
+	p.deps.Run = func(work func(context.Context) error, done func(error)) {
+		jobs = append(jobs, func() { done(work(t.Context())) })
+	}
+	p.Open()
+	key(p, tcell.KeyEscape, 0)
+	p.Open()
+	jobs[0]()
+	if !p.busy || len(p.names) != 0 {
+		t.Fatal("old listing updated reopened picker")
+	}
+	jobs[1]()
+	if p.busy || len(p.names) == 0 {
+		t.Fatal("current listing missing")
 	}
 }
 

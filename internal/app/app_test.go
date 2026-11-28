@@ -1,6 +1,10 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"io"
+	"math"
 	"testing"
 
 	"lazypass/internal/config"
@@ -33,16 +37,30 @@ func TestGenerateReturnsRequestedMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, err := Generate(opts, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(results) != 3 {
-		t.Fatalf("got %d results", len(results))
-	}
-	for _, result := range results {
+	n := 0
+	err = Generate(t.Context(), opts, 3, func(result Result) error {
+		n++
 		if len(result.Password) != 64 || result.Length != 64 || result.EntropyBits <= 0 || result.Strength == "" {
-			t.Fatalf("unexpected result: %+v", result)
+			t.Fatal("incorrect password length or metadata")
 		}
+		return nil
+	})
+	if n != 3 || err != nil {
+		t.Fatalf("got %d results: %v", n, err)
+	}
+}
+
+func TestGenerateStopsStreaming(t *testing.T) {
+	opts := config.Defaults().ToOptions()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	n := 0
+	err := Generate(ctx, opts, math.MaxInt, func(Result) error { n++; cancel(); return nil })
+	if n != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatal("generation ignored cancellation")
+	}
+	err = Generate(t.Context(), opts, math.MaxInt, func(Result) error { n++; return io.ErrClosedPipe })
+	if n != 2 || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatal("generation continued after write failure")
 	}
 }

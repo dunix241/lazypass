@@ -55,8 +55,12 @@ func (s *View) HandleKey(event *tcell.EventKey) {
 			s.refreshProvider()
 		case 'e':
 			node, ok := s.selectedVaultNode()
-			if ok && node.Kind == vault.EntryNode && s.deps.OpenEdit != nil {
-				s.deps.OpenEdit(node.Path)
+			if ok && node.Kind == vault.EntryNode && (s.deps.OpenEdit != nil || s.deps.OpenEditNode != nil) {
+				if s.deps.OpenEditNode != nil {
+					s.deps.OpenEditNode(node)
+				} else {
+					s.deps.OpenEdit(node.Path)
+				}
 			}
 		case 'd':
 			s.deleteRecursive = false

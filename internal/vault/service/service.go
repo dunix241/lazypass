@@ -61,11 +61,11 @@ func (s Service) Store(ctx context.Context, entry vault.Entry) error {
 	if err != nil {
 		return err
 	}
-	if err := p.Write(ctx, entry); err != nil {
-		return err
+	err = p.Write(ctx, entry)
+	if vault.MutationCompleted(err) {
+		s.Types.remember(entry)
 	}
-	s.Types.remember(entry)
-	return nil
+	return err
 }
 
 // CheckNewPath prevents replacing an entry at the exact destination.
@@ -111,11 +111,11 @@ func (s Service) Create(ctx context.Context, entry vault.Entry) error {
 		return err
 	}
 	if creator, ok := p.(vault.EntryCreator); ok {
-		if err := creator.Create(ctx, entry); err != nil {
-			return err
+		err := creator.Create(ctx, entry)
+		if vault.MutationCompleted(err) {
+			s.Types.remember(entry)
 		}
-		s.Types.remember(entry)
-		return nil
+		return err
 	}
 	return vault.ErrUnsupported
 }
@@ -146,6 +146,13 @@ func (s Service) CreateFolder(ctx context.Context, path vault.Path) error {
 }
 
 func (s Service) Delete(ctx context.Context, node vault.Node) error {
+	resolved, resolveErr := s.resolveNode(ctx, node)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	node = resolved
+	ctx = vault.WithExpectedObject(ctx, node.ObjectID)
+	ctx = vault.WithExpectedScope(ctx, node.ObjectScope)
 	p, err := s.provider()
 	if err != nil {
 		return err
@@ -164,20 +171,16 @@ func (s Service) Delete(ctx context.Context, node vault.Node) error {
 		if !ok {
 			return vault.ErrUnsupported
 		}
-		if err := deleter.DeleteFolder(ctx, node.Path); err != nil {
-			return err
-		}
+		err := deleter.DeleteFolder(ctx, node.Path)
 		s.Types.forget(node)
-		return nil
+		return err
 	}
 	if node.Kind != vault.EntryNode {
 		return vault.ErrInvalidPath
 	}
-	if err := p.Delete(ctx, node.Path); err != nil {
-		return err
-	}
+	err = p.Delete(ctx, node.Path)
 	s.Types.forget(node)
-	return nil
+	return err
 }
 
 func (s Service) RemoveFolder(ctx context.Context, path vault.Path) error {
@@ -192,7 +195,9 @@ func (s Service) RemoveFolder(ctx context.Context, path vault.Path) error {
 	if !ok {
 		return vault.ErrUnsupported
 	}
-	return remover.RemoveFolder(ctx, path)
+	err = remover.RemoveFolder(ctx, path)
+	s.Types.forget(vault.Node{Kind: vault.FolderNode, Path: path})
+	return err
 }
 
 func (s Service) CopyName(ctx context.Context, name string, guards ...context.Context) error {
@@ -203,10 +208,14 @@ func (s Service) CopyName(ctx context.Context, name string, guards ...context.Co
 }
 
 func (s Service) CopyPassword(ctx context.Context, path vault.Path, guards ...context.Context) error {
+	return s.CopyNodePassword(ctx, vault.Node{Path: path, Kind: vault.EntryNode}, guards...)
+}
+
+func (s Service) CopyNodePassword(ctx context.Context, node vault.Node, guards ...context.Context) error {
 	if s.Copy == nil {
 		return ErrClipboard
 	}
-	entry, err := s.Show(ctx, path)
+	entry, err := s.ShowNode(ctx, node)
 	if err != nil {
 		return err
 	}
@@ -253,7 +262,7 @@ func (s Service) Sync(ctx context.Context) (vault.SyncResult, error) {
 		return vault.SyncResult{}, err
 	}
 	result, err := p.Sync(ctx)
-	if err == nil {
+	if err == nil || result.Pulled || result.Pushed {
 		s.Types.clear()
 	}
 	return result, err

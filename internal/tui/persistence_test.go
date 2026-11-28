@@ -3,7 +3,9 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"lazypass/internal/config"
 	"lazypass/internal/theme"
@@ -31,6 +33,31 @@ func TestPersistencePreservesInvalidConfig(t *testing.T) {
 	}
 	if string(contents) != string(invalid) {
 		t.Fatal("invalid config overwritten")
+	}
+}
+
+func TestPreferenceWritesCoalesceAndReportFailures(t *testing.T) {
+	var q preferenceWrites
+	started, unblock := make(chan struct{}), make(chan struct{})
+	var writes []int
+	q.submit("theme", func() error { close(started); <-unblock; return nil })
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("writer did not start")
+	}
+	for i := range 10 {
+		q.submit("generator options", func() error { writes = append(writes, i); return os.ErrPermission })
+	}
+	close(unblock)
+	q.wg.Wait()
+	if !slices.Equal(writes, []int{9}) || q.err(true) == nil || q.err(true) != nil || q.err(false) == nil {
+		t.Fatal("coalescing or failure reporting failed")
+	}
+	q.submit("generator options", func() error { return nil })
+	q.wg.Wait()
+	if q.err(false) != nil {
+		t.Fatal("successful retry retained write failure")
 	}
 }
 

@@ -6,8 +6,9 @@ package generator
 import (
 	"crypto/rand"
 	"errors"
+	"io"
 	"math"
-	"math/big"
+	"strings"
 )
 
 const (
@@ -58,34 +59,38 @@ func (o Options) Validate() error {
 	if o.Symbols && o.SymbolSet == "" {
 		return errors.New("symbol set must not be empty when symbols are enabled")
 	}
+	if o.Symbols {
+		for _, b := range []byte(o.SymbolSet) {
+			if b < '!' || b > '~' {
+				return errors.New("symbol set must contain printable ASCII characters without spaces")
+			}
+		}
+		if o.ExcludeAmbiguous && strings.Trim(o.SymbolSet, ambiguous) == "" {
+			return errors.New("symbol set is empty after ambiguous filtering")
+		}
+	}
 	return nil
 }
 
 // Pool returns the effective character pool after ambiguous filtering.
 func (o Options) Pool() string {
-	var pool string
-	if o.Upper {
-		pool += upperLetters
-	}
-	if o.Lower {
-		pool += lowerLetters
-	}
-	if o.Numbers {
-		pool += digits
-	}
-	if o.Symbols {
-		pool += o.SymbolSet
-	}
-	return stripAmbiguous(pool, o.ExcludeAmbiguous)
+	return unique(strings.Join(o.enabledPools(), ""))
 }
 
-// EntropyBits = length * log2(poolSize). Returns 0 when pool is empty.
+// EntropyBits is a conservative min-entropy lower bound before shuffling.
+// Shuffling is a mixture of permutations and cannot increase maximum outcome
+// probability. No shuffle entropy is credited, even for overlapping classes.
 func (o Options) EntropyBits() float64 {
-	pool := o.Pool()
-	if len(pool) == 0 {
+	if o.Validate() != nil {
 		return 0
 	}
-	return float64(o.Length) * math.Log2(float64(len(pool)))
+	classes := o.enabledPools()
+	pool := unique(strings.Join(classes, ""))
+	bits := float64(o.Length-len(classes)) * math.Log2(float64(len(pool)))
+	for _, class := range classes {
+		bits += math.Log2(float64(len(class)))
+	}
+	return bits
 }
 
 // StrengthLabel mirrors REQUIREMENTS thresholds.
@@ -105,40 +110,50 @@ func StrengthLabel(bits float64) string {
 // Generate creates one password. Guarantees one char per enabled class
 // when Length >= number of enabled classes.
 func (o Options) Generate() (string, error) {
+	var password string
+	err := o.GenerateBatch(1, func(value string) error { password = value; return nil })
+	return password, err
+}
+
+// GenerateBatch prepares the alphabets once and retains no previous passwords.
+func (o Options) GenerateBatch(count int, emit func(string) error) error {
+	if count < 1 {
+		return errors.New("count must be at least 1")
+	}
 	if err := o.Validate(); err != nil {
-		return "", err
+		return err
 	}
-	pool := o.Pool()
-	if len(pool) == 0 {
-		return "", errors.New("empty character pool after filtering")
-	}
-
 	classes := o.enabledPools()
-	out := make([]byte, 0, o.Length)
-
-	// 1. One guaranteed char per class (if room).
-	if o.Length >= len(classes) {
-		for _, class := range classes {
-			c, err := randByte(class)
-			if err != nil {
-				return "", err
+	pool := unique(strings.Join(classes, ""))
+	out := make([]byte, o.Length)
+	defer clear(out)
+	var random randomBytes
+	defer clear(random.buf[:])
+	for range count {
+		// Valid lengths (4..256) always fit every enabled class.
+		for i := range out {
+			alphabet := pool
+			if i < len(classes) {
+				alphabet = classes[i]
 			}
-			out = append(out, c)
+			j, err := random.index(len(alphabet))
+			if err != nil {
+				return err
+			}
+			out[i] = alphabet[j]
+		}
+		for i := len(out) - 1; i > 0; i-- {
+			j, err := random.index(i + 1)
+			if err != nil {
+				return err
+			}
+			out[i], out[j] = out[j], out[i]
+		}
+		if err := emit(string(out)); err != nil {
+			return err
 		}
 	}
-	// 2. Fill the rest from the full pool.
-	for len(out) < o.Length {
-		c, err := randByte(pool)
-		if err != nil {
-			return "", err
-		}
-		out = append(out, c)
-	}
-	// 3. Shuffle so guaranteed positions are not predictable.
-	if err := shuffle(out); err != nil {
-		return "", err
-	}
-	return string(out), nil
+	return nil
 }
 
 func (o Options) enabledPools() []string {
@@ -153,16 +168,21 @@ func (o Options) enabledPools() []string {
 		pools = append(pools, stripAmbiguous(digits, o.ExcludeAmbiguous))
 	}
 	if o.Symbols {
-		pools = append(pools, stripAmbiguous(o.SymbolSet, o.ExcludeAmbiguous))
+		pools = append(pools, unique(stripAmbiguous(o.SymbolSet, o.ExcludeAmbiguous)))
 	}
-	// Drop any class that became empty after ambiguous filtering.
-	kept := pools[:0]
-	for _, p := range pools {
-		if len(p) > 0 {
-			kept = append(kept, p)
+	return pools
+}
+
+func unique(text string) string {
+	var seen [256]bool
+	result := make([]byte, 0, min(len(text), 256))
+	for i := 0; i < len(text); i++ {
+		if !seen[text[i]] {
+			seen[text[i]] = true
+			result = append(result, text[i])
 		}
 	}
-	return kept
+	return string(result)
 }
 
 func stripAmbiguous(s string, strip bool) string {
@@ -171,38 +191,35 @@ func stripAmbiguous(s string, strip bool) string {
 	}
 	out := make([]byte, 0, len(s))
 	for i := 0; i < len(s); i++ {
-		if !containsByte(ambiguous, s[i]) {
+		if strings.IndexByte(ambiguous, s[i]) < 0 {
 			out = append(out, s[i])
 		}
 	}
 	return string(out)
 }
 
-func containsByte(s string, b byte) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] == b {
-			return true
-		}
-	}
-	return false
+type randomBytes struct {
+	buf  [64]byte
+	left int
 }
 
-// randByte picks uniformly via crypto/rand + rejection sampling (big.Int).
-func randByte(pool string) (byte, error) {
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(len(pool))))
-	if err != nil {
-		return 0, err
+// Reject the incomplete final group: every index in [0,n) then has exactly
+// floor(256/n) possible source bytes, for both alphabet draws and shuffle steps.
+func (r *randomBytes) index(n int) (int, error) {
+	if n < 1 || n > 256 {
+		return 0, errors.New("random index outside byte range")
 	}
-	return pool[n.Int64()], nil
-}
-
-func shuffle(b []byte) error {
-	for i := len(b) - 1; i > 0; i-- {
-		j, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
-		if err != nil {
-			return err
+	limit := 256 - 256%n
+	for {
+		if r.left == 0 {
+			if _, err := io.ReadFull(rand.Reader, r.buf[:]); err != nil {
+				return 0, err
+			}
+			r.left = len(r.buf)
 		}
-		b[i], b[int(j.Int64())] = b[int(j.Int64())], b[i]
+		r.left--
+		if x := int(r.buf[r.left]); x < limit {
+			return x % n, nil
+		}
 	}
-	return nil
 }

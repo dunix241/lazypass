@@ -19,5 +19,8 @@ func (p *Provider) ChangesOwnership(ctx context.Context, source, destination vau
 	if err != nil {
 		return false, err
 	}
+	if err := vault.CheckExpectedObject(ctx, entry.ID); err != nil {
+		return false, err
+	}
 	return entry.OrganizationID == "", nil
 }

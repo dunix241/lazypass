@@ -69,6 +69,11 @@ func (p *deletingVault) DeleteFolder(_ context.Context, path vault.Path) error {
 	p.folder = true
 	return p.err
 }
+func (p *deletingVault) RemoveFolder(_ context.Context, path vault.Path) error {
+	p.deleted = path
+	p.folder = true
+	return p.err
+}
 
 func TestDeleteEntryAndFolderRequireConfirmation(t *testing.T) {
 	for _, kind := range []vault.NodeKind{vault.EntryNode, vault.FolderNode} {
@@ -136,6 +141,10 @@ func TestAsyncDeletionSuppressesRepeatAndAllowsCancel(t *testing.T) {
 	}
 	v.deps.RunOperation = func(w func(context.Context) error, d func(error)) { work, done = w, d }
 	key(v, tcell.KeyRune, 'd')
+	if err := work(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	done(nil)
 	key(v, tcell.KeyRune, 'y')
 	key(v, tcell.KeyRune, 'd')
 	if !v.deleting || v.IsConfirmingDelete() {
@@ -147,4 +156,54 @@ func TestAsyncDeletionSuppressesRepeatAndAllowsCancel(t *testing.T) {
 	if v.deleting {
 		t.Fatal("deletion busy state retained")
 	}
+}
+
+func TestLeavingVaultCancelsSingleDeletionBeforeMutation(t *testing.T) {
+	p := &deletingVault{}
+	v := New(Dependencies{Service: service.Service{Provider: p}})
+	v.vaultNodes = []vault.Node{{Name: "target", Path: vault.Path{"target"}, Kind: vault.EntryNode}}
+	v.openDelete()
+	var work func(context.Context) error
+	var done func(error)
+	v.deps.RunOperation = func(w func(context.Context) error, d func(error)) { work, done = w, d }
+	v.performDelete()
+	v.CancelDelete()
+	err := work(context.Background())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled deletion: %v", err)
+	}
+	done(err)
+	if p.deleted != nil || v.deleting || v.deleteDialog != nil {
+		t.Fatal("cancelled deletion mutated or reopened UI")
+	}
+}
+
+func TestCancelledPreparationCannotReopenConfirmation(t *testing.T) {
+	p := &deletingVault{}
+	var work func(context.Context) error
+	var done func(error)
+	v := New(Dependencies{Service: service.Service{Provider: p}, RunOperation: func(w func(context.Context) error, d func(error)) { work, done = w, d }})
+	v.vaultNodes = []vault.Node{{Name: "target", Path: vault.Path{"target"}, Kind: vault.EntryNode}}
+	v.openDelete()
+	v.CancelDelete()
+	err := work(context.Background())
+	done(err)
+	if !errors.Is(err, context.Canceled) || v.deleteDialog != nil || v.deletePlan != nil || v.deleting {
+		t.Fatal("stale preparation restored confirmation")
+	}
+}
+
+func TestOldPreparationCannotClearNewDeleteBusyState(t *testing.T) {
+	var done func(error)
+	v := New(Dependencies{Service: service.Service{Provider: &deletingVault{}}, RunOperation: func(_ func(context.Context) error, d func(error)) { done = d }})
+	v.vaultNodes = []vault.Node{{Name: "target", Path: vault.Path{"target"}, Kind: vault.EntryNode}}
+	v.openDelete()
+	stale := done
+	v.CancelDelete()
+	v.openDelete()
+	stale(context.Canceled)
+	if !v.deleting || v.deleteDialog == nil || !v.deleteDialog.Busy {
+		t.Fatal("old completion cleared new preparation")
+	}
+	v.CancelDelete()
 }

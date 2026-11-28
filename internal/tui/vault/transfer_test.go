@@ -43,7 +43,12 @@ func TestCanceledCutRecordsSuccessWithoutLateNotification(t *testing.T) {
 	var finish func(error)
 	notifications := 0
 	v := New(Dependencies{Service: service.Service{Provider: p}, Notify: func(shared.Level, string) { notifications++ }})
-	v.transfer = transferState{nodes: nodes, names: []string{"fixture"}, move: true}
+	v.transfer = transferState{names: []string{"fixture"}, move: true}
+	v.transfer.setNodes(nodes)
+	v.transfer.batch = v.vault.NewTransferBatch([]service.TransferRequest{{Source: nodes[0], Name: "fixture", Move: true}})
+	if _, err := v.transfer.batch.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	v.deps.RunOperation = func(work func(context.Context) error, done func(error)) {
 		if err := work(context.Background()); err != nil {
 			t.Fatal(err)
@@ -83,7 +88,7 @@ func TestFolderMarksStagingAndDescendantDeduplication(t *testing.T) {
 	if len(v.transfer.nodes) != 1 || v.transfer.nodes[0].Kind != vault.FolderNode {
 		t.Fatal("folder descendants staged twice")
 	}
-	if !v.stagedEntry(nodes[0]) {
+	if !v.transfer.stagedIDs[markID(nodes[0])] {
 		t.Fatal("folder staging badge missing")
 	}
 	v.ClearMarks()
@@ -190,5 +195,76 @@ func TestCutRetainsUnfinishedEntriesAndBlocksUncertainRetry(t *testing.T) {
 	v.HandleKey(tcell.NewEventKey(tcell.KeyRune, 'p', 0))
 	if len(p.transferred) != 1 {
 		t.Fatal("uncertain mutation retried")
+	}
+}
+
+type folderOnlyProvider struct {
+	memoryVault
+	transferred int
+}
+
+func (*folderOnlyProvider) CheckFolderTransfer(context.Context, vault.Path, vault.Path, string, bool) error {
+	return nil
+}
+
+func (p *folderOnlyProvider) TransferFolder(context.Context, vault.Path, vault.Path, string, bool) error {
+	p.transferred++
+	return nil
+}
+
+func TestFolderOnlyProviderCanStageAndPaste(t *testing.T) {
+	nodes := []vault.Node{{Name: "folder", Path: vault.Path{"folder"}, Kind: vault.FolderNode}}
+	p := &folderOnlyProvider{memoryVault: memoryVault{nodes: map[string][]vault.Node{"": nodes}}}
+	v := New(Dependencies{Service: service.Service{Provider: p}})
+	v.vaultNodes = nodes
+	v.stageTransfer(false)
+	if !v.HasStagedTransfers() {
+		t.Fatal("folder-only provider rejected staging")
+	}
+	v.pasteEntries()
+	if p.transferred != 1 {
+		t.Fatal("folder-only provider did not execute paste")
+	}
+}
+
+type ownershipTransferProvider struct{ transferProvider }
+
+func (*ownershipTransferProvider) ChangesOwnership(context.Context, vault.Path, vault.Path, bool) (bool, error) {
+	return true, nil
+}
+
+func TestPasteOwnershipConfirmationPrecedesMutation(t *testing.T) {
+	nodes := []vault.Node{{Name: "fixture", Path: vault.Path{"fixture"}, Kind: vault.EntryNode}}
+	p := &ownershipTransferProvider{transferProvider{memoryVault: memoryVault{nodes: map[string][]vault.Node{"": nodes}}}}
+	v := New(Dependencies{Service: service.Service{Provider: p}})
+	v.vaultNodes = nodes
+	v.stageTransfer(true)
+	v.pasteEntries()
+	if v.transfer.ownershipDialog == nil || len(p.transferred) != 0 {
+		t.Fatal("ownership change did not wait for confirmation")
+	}
+	v.CancelTransfer()
+	if v.transfer.ownershipDialog != nil || len(p.transferred) != 0 {
+		t.Fatal("cancelled ownership confirmation mutated provider")
+	}
+}
+
+func TestPastePreflightWorkerDoesNotReadMutableSelection(t *testing.T) {
+	nodes := []vault.Node{{Name: "fixture", Path: vault.Path{"fixture"}, Kind: vault.EntryNode}}
+	p := &transferProvider{memoryVault: memoryVault{nodes: map[string][]vault.Node{"": nodes}}}
+	var work func(context.Context) error
+	var done func(error)
+	v := New(Dependencies{Service: service.Service{Provider: p}, RunOperation: func(fn func(context.Context) error, finish func(error)) { work, done = fn, finish }})
+	v.vaultNodes = nodes
+	v.stageTransfer(false)
+	v.pasteEntries()
+	v.CancelTransfer()
+	v.transfer = transferState{}
+	if err := work(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled captured batch: %v", err)
+	}
+	done(nil)
+	if v.transfer.conflict || v.transfer.busy || v.transfer.ownershipDialog != nil || len(p.transferred) != 0 {
+		t.Fatal("stale batch completion changed replacement transfer state")
 	}
 }

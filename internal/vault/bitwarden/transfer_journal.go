@@ -84,6 +84,9 @@ func (p *Provider) loadCloneJournal(account string) error {
 }
 
 func (p *Provider) saveCloneJournal(account string) error {
+	if p.cloneAttempts == nil {
+		return vault.ErrConflict
+	}
 	journal := transferJournal{Version: 1, Account: account, Attempts: make(map[string]*cloneAttempt, len(p.cloneAttempts))}
 	for signature, attempt := range p.cloneAttempts {
 		journal.Attempts[hex.EncodeToString(signature[:])] = attempt

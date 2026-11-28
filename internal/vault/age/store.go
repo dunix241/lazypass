@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 
 	agecrypto "filippo.io/age"
+	"lazypass/internal/util"
 	"lazypass/internal/vault"
 	"lazypass/internal/vault/metadata"
 )
@@ -52,6 +54,9 @@ func checkParents(root *os.Root, path vault.Path, create bool) error {
 		name := filepath.Join([]string(path[:i+1])...)
 		if create {
 			if err := root.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+				return vault.ErrUnavailable
+			}
+			if err := util.SyncRootParent(root, name); err != nil {
 				return vault.ErrUnavailable
 			}
 		}
@@ -196,7 +201,16 @@ func (p *Provider) Read(ctx context.Context, path vault.Path) (vault.Entry, erro
 	if len(plain) > maxFileBytes {
 		return vault.Entry{}, vault.ErrMalformed
 	}
-	return vault.DecodeEntry(path, string(plain))
+	entry, err := vault.DecodeEntry(path, string(plain))
+	if err == nil {
+		entry.Revision = ciphertextRevision(data)
+	}
+	return entry, err
+}
+
+func ciphertextRevision(data []byte) string {
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
 }
 func (p *Provider) Write(ctx context.Context, entry vault.Entry) error {
 	return p.write(ctx, entry, false)
@@ -264,6 +278,10 @@ func (p *Provider) write(ctx context.Context, entry vault.Entry, create bool) er
 		f.Close()
 		return vault.ErrUnavailable
 	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return vault.ErrUnavailable
+	}
 	if f.Close() != nil {
 		return vault.ErrUnavailable
 	}
@@ -273,12 +291,24 @@ func (p *Provider) write(ctx context.Context, entry vault.Entry, create bool) er
 	if create {
 		err = r.Link(temp, name+".age")
 	} else {
+		if entry.Revision != "" {
+			current, err := readRegular(r, name+".age")
+			if err != nil {
+				return err
+			}
+			if ciphertextRevision(current) != entry.Revision {
+				return vault.ErrConflict
+			}
+		}
 		err = r.Rename(temp, name+".age")
 	}
 	if errors.Is(err, os.ErrExist) {
 		return vault.ErrConflict
 	}
 	if err != nil {
+		return vault.ErrUnavailable
+	}
+	if err := util.SyncRootParent(r, name+".age"); err != nil {
 		return vault.ErrUnavailable
 	}
 	if err := p.WriteMetadata(ctx, entry.Path, entry.Type); err != nil {
@@ -345,6 +375,9 @@ func (p *Provider) remove(ctx context.Context, path vault.Path, folder bool) err
 		return vault.ErrUnavailable
 	}
 	_ = metadata.Remove(p.StoreDir, path, folder)
+	if err := util.SyncRootParent(r, name); err != nil {
+		return vault.ErrUnavailable
+	}
 	return nil
 }
 

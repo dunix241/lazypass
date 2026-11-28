@@ -3,6 +3,7 @@ package filetransfer
 import (
 	"context"
 	"errors"
+	"lazypass/internal/util"
 	"lazypass/internal/vault"
 	"os"
 	"path/filepath"
@@ -114,6 +115,16 @@ func ExecuteTree(ctx context.Context, root *os.Root, source, target string, tree
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Flush directories bottom-up, including empty directories, before removing
+	// any source. Per-file publication has already flushed ciphertext contents.
+	for i := len(tree.Directories) - 1; i >= 0; i-- {
+		if err := util.SyncRootParent(root, filepath.Join(target, tree.Directories[i], ".sync")); err != nil {
+			return vault.ErrUnavailable
+		}
+	}
+	if err := util.SyncRootParent(root, target); err != nil {
+		return vault.ErrUnavailable
+	}
 	published = true
 	if move {
 		// Check the whole source set before deleting anything. This catches a
@@ -129,10 +140,16 @@ func ExecuteTree(ctx context.Context, root *os.Root, source, target string, tree
 			if err := root.Remove(filepath.Join(source, file)); err != nil {
 				return errors.New("folder copied, but source cleanup failed; review both locations")
 			}
+			if err := util.SyncRootParent(root, filepath.Join(source, file)); err != nil {
+				return errors.New("folder copied, but source removal durability is unknown; review both locations")
+			}
 		}
 		for i := len(tree.Directories) - 1; i >= 0; i-- {
 			if err := root.Remove(filepath.Join(source, tree.Directories[i])); err != nil {
 				return errors.New("folder copied, but source cleanup failed; review both locations")
+			}
+			if err := util.SyncRootParent(root, filepath.Join(source, tree.Directories[i])); err != nil {
+				return errors.New("folder moved, but directory removal durability is unknown")
 			}
 		}
 	}

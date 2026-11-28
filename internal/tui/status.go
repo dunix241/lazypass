@@ -173,7 +173,7 @@ func notificationLines(text string, width, height int) []string {
 	if len(lines) > limit {
 		lines = lines[:limit]
 		lines[limit-1] = shared.Truncate(lines[limit-1]+" …", width)
-		if len(paragraphs) > 1 && strings.HasPrefix(paragraphs[len(paragraphs)-1], "F2 ") {
+		if len(paragraphs) > 1 && strings.HasPrefix(paragraphs[len(paragraphs)-1], "<f2> ") {
 			lines[limit-1] = shared.Truncate(paragraphs[len(paragraphs)-1], width)
 		}
 	}

@@ -22,6 +22,10 @@ func (s *Panel) Draw(screen tcell.Screen, frame shared.Frame) {
 		border = tcell.ColorRed
 	}
 	shared.Panel{Bounds: r, Title: "Theme", TitleColor: colors.Accent, Border: border, Background: colors.Surface}.Draw(screen, func(content shared.Rect) {
+		if s.busy {
+			shared.PrintAt(screen, content.X, content.Y, "Working…", colors.Muted)
+			return
+		}
 		switch s.mode {
 		case themeName:
 			shared.PrintAt(screen, r.X+2, r.Y+2, "Custom theme name:", colors.Text)

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -74,6 +75,7 @@ func NewApp(cfg config.Config, cfgPath string, onCopy func(string) error, option
 		}
 	}
 	s.generator = generatorui.New(cfg.ToOptions(), generatorui.Dependencies{
+		Run:         s.operationRunner(nil),
 		Copy:        onCopy,
 		SaveOptions: s.saveOptions,
 		Notify:      s.notify,
@@ -93,6 +95,7 @@ func NewApp(cfg config.Config, cfgPath string, onCopy func(string) error, option
 	}
 	s.activateVault(initialVault)
 	s.themePanel = themepanel.New(themepanel.Dependencies{
+		Run:             s.operationRunner(nil),
 		CurrentPalette:  func() shared.Palette { return s.colors },
 		CurrentTheme:    func() string { return s.cfg.Theme },
 		SetPalette:      func(p shared.Palette) { s.colors = p },
@@ -118,6 +121,8 @@ func (a *App) Init() error {
 func (a *App) Run() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.screen.operationContext = ctx
+	a.screen.sessionContext, a.screen.sessionCancel = context.WithCancel(ctx)
+	a.screen.lastActivity = time.Now()
 	a.screen.running = true
 	jobs := task.New(ctx, task.Options{OnError: func(id string, _ error) {
 		debug.Failure(debug.Operation(id), debug.Unavailable)
@@ -147,15 +152,20 @@ func (a *App) Run() error {
 		a.screen.scheduleNotification(ctx)
 		jobs.Ready()
 	})
-	return a.app.Run()
+	err := a.app.Run()
+	cancel()
+	a.screen.preferences.wg.Wait()
+	return errors.Join(err, a.screen.preferences.err(false))
 }
 
 func (s *screen) scheduleTasks(jobs *task.Scheduler) error {
 	path := s.cfgPath
 	tasks := []task.Task{
+		s.sessionLockTask(),
 		s.transferRecoveryTask(),
 		{ID: "authenticator display", Interval: time.Second, Run: func(ctx context.Context) error {
 			s.dispatch(ctx, func() {
+				s.reportPreferenceErrors()
 				if s.vault == nil {
 					return
 				}

@@ -6,17 +6,33 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"lazypass/internal/config"
 	"lazypass/internal/state"
+	"lazypass/internal/tui/notification"
 	vaultui "lazypass/internal/tui/vault"
 	"lazypass/internal/vault"
 	"lazypass/internal/vault/service"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 type lifecycleTransferVault struct{ memoryVault }
 
 func (*lifecycleTransferVault) CheckTransfer(context.Context, vault.Path, vault.Path, string, bool) error {
 	return nil
+}
+
+func TestVaultSwitchClosesOutgoingStoreAndRecoveryNotice(t *testing.T) {
+	a := NewApp(config.Defaults(), "", nil, WithVaults([]NamedVault{{Name: "a", Service: service.Service{Provider: &memoryVault{}}}, {Name: "b", Service: service.Service{Provider: &memoryVault{}}}}))
+	old := a.screen.store
+	old.OpenEdit(vault.Path{"fixture"})
+	a.screen.recoveryStatus = "pending"
+	a.screen.notifications.Show(notification.Message{ID: "transfer recovery", Text: "pending", Duration: -1}, time.Now())
+	a.screen.activateVault(1)
+	a.screen.overlay = storeOverlay
+	old.Close()
+	if old.IsOpen() || a.screen.overlay != storeOverlay || a.screen.recoveryStatus != "" || a.screen.notifications.Current() != nil {
+		t.Fatal("outgoing store/recovery state leaked into new activation")
+	}
 }
 func (*lifecycleTransferVault) Transfer(context.Context, vault.Path, vault.Path, string, bool) error {
 	return nil

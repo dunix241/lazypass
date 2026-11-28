@@ -6,6 +6,7 @@ import (
 
 	"lazypass/internal/tui/shared"
 	"lazypass/internal/vault"
+	"lazypass/internal/vault/service"
 )
 
 func (s *View) ClearMarks() { s.marks = nil }
@@ -21,13 +22,7 @@ func (s *View) CancelMarkedDelete() bool {
 }
 
 func markID(node vault.Node) string {
-	if node.Kind == vault.FolderNode {
-		return "folder:" + node.Path.String()
-	}
-	if node.Shared && len(node.Path) > 2 && (node.Path[0] == "Folders" || node.Path[0] == "Organizations") {
-		return "item:" + node.Path[len(node.Path)-1]
-	}
-	return node.Path.String()
+	return vault.NodeIdentity(node)
 }
 
 func (s *View) markable(node vault.Node) bool {
@@ -37,8 +32,7 @@ func (s *View) markable(node vault.Node) bool {
 	if node.Kind == vault.EntryNode {
 		return true
 	}
-	_, ok := s.vault.Provider.(vault.FolderTransfer)
-	return ok && node.Kind == vault.FolderNode && !node.Protected
+	return node.Kind == vault.FolderNode && !node.Protected && s.vault.SupportsTransfer(node.Kind)
 }
 
 func (s *View) toggleMark(rangeMark bool) {
@@ -102,7 +96,7 @@ func (s *View) openMarkedDelete() {
 	if len(nodes) == 0 || s.deleting {
 		return
 	}
-	if s.vault.Provider == nil || !s.vault.Provider.Capabilities().Delete {
+	if !s.vault.Operations().Delete {
 		s.notify(shared.Warning, "Deletion unavailable")
 		return
 	}
@@ -118,46 +112,47 @@ func (s *View) openMarkedDelete() {
 }
 
 func (s *View) deleteMarked(nodes []vault.Node) {
+	batch, err := s.vault.NewDeleteBatch(nodes)
+	if err != nil {
+		s.cancelDelete()
+		s.notify(shared.Error, storeErrorMessage(err))
+		return
+	}
 	s.cancelDelete()
 	s.deleting = true
 	s.ClearAuthenticators()
-	provider := s.vault
-	var removed []vault.Node
+	var result service.DeleteBatchResult
 	s.progress("Deleting marked entries…")
 	request, cancel := context.WithCancel(context.Background())
 	s.markedDeleteCancel = cancel
 	s.deps.RunOperation.Execute(s.deps.RunPrompted, func(ctx context.Context) error {
-		// The runner may retry after requesting credentials. Resume after confirmed
-		// successes rather than deleting those entries a second time.
-		ctx, stop := context.WithCancel(ctx)
+		ctx, stop := operationContext(ctx, request)
 		defer stop()
-		unregister := context.AfterFunc(request, stop)
-		defer unregister()
-		for _, node := range nodes[len(removed):] {
-			if err := request.Err(); err != nil {
-				return err
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := provider.Delete(ctx, node); err != nil {
-				return err
-			}
-			removed = append(removed, node)
+		if err := request.Err(); err != nil {
+			return err
 		}
-		return nil
+		var err error
+		result, err = batch.Execute(ctx, request)
+		return err
 	}, func(err error) {
+		canceled := request.Err() != nil
 		cancel()
 		s.markedDeleteCancel = nil
 		s.deleting = false
-		for _, node := range removed {
+		for _, node := range nodes[:result.Completed] {
 			delete(s.marks, markID(node))
+		}
+		if canceled {
+			return
 		}
 		if err != nil {
 			s.Refresh()
-			s.notify(shared.Error, fmt.Sprintf("Deleted %d of %d marked entries; remaining entries stay marked", len(removed), len(nodes)))
+			s.notify(shared.Error, fmt.Sprintf("Deleted %d of %d marked entries; remaining entries stay marked", result.Completed, len(nodes)))
 			return
 		}
 		s.Reconcile("Deleted marked entries")
+		if result.Warning != nil {
+			s.notify(shared.Warning, storeErrorMessage(result.Warning))
+		}
 	})
 }

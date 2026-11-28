@@ -3,10 +3,20 @@ package tui
 import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+	"lazypass/internal/tui/shared"
+	"time"
 )
 
 func (s *screen) InputHandler() func(*tcell.EventKey, func(tview.Primitive)) {
 	return s.WrapInputHandler(func(event *tcell.EventKey, _ func(tview.Primitive)) {
+		s.lastActivity = time.Now()
+		if s.sessionLocking {
+			return
+		}
+		if event.Key() == tcell.KeyCtrlL {
+			s.lockSessions()
+			return
+		}
 		if event.Key() >= tcell.KeyF2 && event.Key() <= tcell.KeyF12 && s.activateNotification(int(event.Key()-tcell.KeyF2)) {
 			return
 		}
@@ -53,7 +63,12 @@ func (s *screen) InputHandler() func(*tcell.EventKey, func(tview.Primitive)) {
 			}
 		}
 		if event.Key() == tcell.KeyEscape || (event.Key() == tcell.KeyRune && event.Rune() == 'q') {
-			s.save()
+			if err := s.saveVaultSelection(); err != nil {
+				s.notify(shared.Warning, "Unable to save selected vault")
+			}
+			if err := s.saveOptions(s.generator.Options()); err != nil {
+				s.notify(shared.Warning, "Could not save generator options")
+			}
 			s.quit()
 			return
 		}

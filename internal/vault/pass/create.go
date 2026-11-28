@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"lazypass/internal/util"
 	"lazypass/internal/vault"
 )
 
@@ -62,11 +63,23 @@ func (p *Provider) Create(ctx context.Context, entry vault.Entry) error {
 	if err := ctx.Err(); err != nil {
 		return vault.ErrUnavailable
 	}
+	file, err := os.OpenFile(filepath.Join(stage, "entry.gpg"), util.SyncOpenFlags, 0)
+	if err != nil {
+		return vault.ErrUnavailable
+	}
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if syncErr != nil || closeErr != nil {
+		return vault.ErrUnavailable
+	}
 	if err := os.Link(filepath.Join(stage, "entry.gpg"), target); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return vault.ErrConflict
 		}
 		return vault.ErrUnavailable
+	}
+	if err := util.SyncParent(target); err != nil {
+		return errors.New("entry published, but durability could not be confirmed; inspect destination before retrying")
 	}
 	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
 		if _, err := p.run(ctx, []string{"git", "add", "--", entry.Path.String() + ".gpg"}, nil); err != nil {

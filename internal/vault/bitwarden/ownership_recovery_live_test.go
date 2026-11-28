@@ -13,16 +13,17 @@ import (
 	"time"
 
 	"lazypass/internal/vault"
+	"lazypass/internal/vault/service"
 )
 
 type lostCreateResponseRunner struct {
-	Runner
+	liveFixtureRunner
 	hide    bool
 	creates int
 }
 
 func (r *lostCreateResponseRunner) Run(ctx context.Context, args []string, in io.Reader, env []string) ([]byte, error) {
-	out, err := r.Runner.Run(ctx, args, in, env)
+	out, err := r.liveFixtureRunner.Run(ctx, args, in, env)
 	if len(args) > 1 && args[0] == "create" && args[1] == "item" {
 		r.creates++
 		if err == nil && r.hide {
@@ -44,7 +45,7 @@ func TestOwnershipAndRecoveryLive(t *testing.T) {
 		defer clear(data)
 		return strings.TrimRight(string(data), "\r\n"), err
 	}
-	r := &lostCreateResponseRunner{Runner: ExecRunner{}}
+	r := &lostCreateResponseRunner{}
 	p := New(dir, os.Getenv("LAZYPASS_BW_AUTH_SERVER"), prompt, r)
 	defer p.Lock()
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
@@ -62,52 +63,9 @@ func TestOwnershipAndRecoveryLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefix := "lazypass-ownership-" + hex.EncodeToString(nonce[:])
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer stop()
-		s, err := p.deletionSnapshot(cleanup)
-		if err != nil {
-			t.Error("cleanup snapshot failed")
-			return
-		}
-		for _, entry := range append(s.items, s.excluded...) {
-			if strings.HasPrefix(entry.Name, prefix) {
-				if _, err := p.run(cleanup, []string{"delete", "item", entry.ID}, nil); err != nil {
-					t.Error("fixture item cleanup failed")
-				}
-			}
-		}
-		for _, c := range s.collections {
-			if strings.HasPrefix(c.Name, prefix) {
-				if _, err := p.run(cleanup, []string{"delete", "org-collection", c.ID, "--organizationid", org}, nil); err != nil {
-					t.Error("fixture collection cleanup failed")
-				}
-			}
-		}
-		after, err := p.deletionSnapshot(cleanup)
-		if err != nil {
-			t.Error("cleanup verification failed")
-			return
-		}
-		remaining := map[string]item{}
-		for _, entry := range append(after.items, after.excluded...) {
-			remaining[entry.ID] = entry
-			if strings.HasPrefix(entry.Name, prefix) {
-				t.Error("fixture item remains")
-			}
-		}
-		for _, c := range after.collections {
-			if strings.HasPrefix(c.Name, prefix) {
-				t.Error("fixture collection remains")
-			}
-		}
-		for _, old := range append(before.items, before.excluded...) {
-			current, ok := remaining[old.ID]
-			if !ok || current.Name != old.Name || current.OrganizationID != old.OrganizationID || current.FolderID != old.FolderID || strings.Join(current.CollectionIDs, ",") != strings.Join(old.CollectionIDs, ",") {
-				t.Error("existing metadata changed")
-			}
-		}
-	}()
+	r.start(t, before, prefix, "-source", "-copy", "-personal", "-org-clone")
+	ctx = vault.WithExpectedScope(ctx, before.objectScope)
+	defer r.cleanup(t, p, before)
 	source, err := decode[collection](p.submit(ctx, []string{"create", "org-collection", "--organizationid", org}, collectionClonePayload(containerTransfer{organizationID: org, target: prefix + "-source"})))
 	if err != nil || source.ID == "" {
 		t.Fatal("source collection creation failed")
@@ -122,13 +80,9 @@ func TestOwnershipAndRecoveryLive(t *testing.T) {
 	if err != nil {
 		t.Fatal("copy sync failed")
 	}
-	copyID := ""
-	for _, c := range s.collections {
-		if c.Name == prefix+"-copy" {
-			copyID = c.ID
-		}
-	}
-	if copyID == "" {
+	copyID := r.created[prefix+"-copy"].id
+	c, err := s.organizationCollection(vault.Path{"Organizations", org, copyID})
+	if err != nil || c.Name != prefix+"-copy" {
 		t.Fatal("copied collection missing")
 	}
 	raw, err := decode[map[string]json.RawMessage](p.run(ctx, []string{"get", "org-collection", copyID, "--organizationid", org}, nil))
@@ -148,16 +102,12 @@ func TestOwnershipAndRecoveryLive(t *testing.T) {
 	if err != nil {
 		t.Fatal("fixture sync failed")
 	}
-	id := ""
-	for _, entry := range s.items {
-		if entry.Name == name {
-			id = entry.ID
-		}
-	}
-	if id == "" {
+	id := r.created[name].id
+	path := vault.Path{"Folders", noFolderID, id}
+	personal, err := s.resolve(path)
+	if err != nil || personal.Name != name || personal.OrganizationID != "" || len(personal.CollectionIDs) != 0 {
 		t.Fatal("personal fixture missing")
 	}
-	path := vault.Path{"Folders", noFolderID, id}
 	destination := vault.Path{"Organizations", org, copyID}
 	r.hide = true
 	creates := r.creates
@@ -174,6 +124,9 @@ func TestOwnershipAndRecoveryLive(t *testing.T) {
 	count := 0
 	for _, entry := range s.excluded {
 		if entry.Name == prefix+"-org-clone" && entry.OrganizationID == org {
+			if entry.ID != r.created[entry.Name].id || membershipKey(entry.CollectionIDs) != copyID {
+				t.Fatal("recovered clone ID or collection differs from fixture")
+			}
 			count++
 		}
 	}
@@ -181,21 +134,25 @@ func TestOwnershipAndRecoveryLive(t *testing.T) {
 		t.Fatal("recovered copy count differs from one")
 	}
 	t.Log("ownership-changing copy and lost-response reconciliation passed")
-	if err := p.Transfer(ctx, path, destination, name, true); err != nil {
-		t.Fatal("native ownership move failed", err)
+	svc := service.Service{Provider: p}
+	batch := svc.NewTransferBatch([]service.TransferRequest{{Source: vault.Node{Path: path, Kind: vault.EntryNode, ObjectID: id, ObjectScope: s.objectScope}, Destination: destination, Name: name, Move: true}})
+	check, err := batch.Check(ctx)
+	if err != nil || !check.Requirements.ChangesOwnership {
+		t.Fatalf("ownership preflight: %v", err)
+	}
+	result, err := batch.Execute(ctx, batch.Consent())
+	if err != nil || len(result.Items) != 1 || result.Items[0].Status != service.TransferCompleted {
+		t.Fatalf("ownership move receipt: %v", err)
 	}
 	s, err = p.deletionSnapshot(ctx)
 	if err != nil {
 		t.Fatal("ownership sync failed")
 	}
-	found := false
-	for _, entry := range s.excluded {
-		if entry.ID == id && entry.OrganizationID == org {
-			found = true
-		}
+	moved := r.created[name]
+	moved.org, moved.members = org, copyID
+	if livePlacements(s)[id] != moved {
+		t.Fatal("ownership move did not preserve original ID in destination collection")
 	}
-	if !found {
-		t.Fatal("ownership move did not preserve item ID")
-	}
+	r.created[name] = moved
 	t.Log("native ownership move preserved item ID")
 }

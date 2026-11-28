@@ -2,7 +2,7 @@
 package app
 
 import (
-	"fmt"
+	"context"
 
 	"lazypass/internal/config"
 	"lazypass/internal/generator"
@@ -57,25 +57,17 @@ func Resolve(saved config.Config, overrides Overrides) (generator.Options, error
 	return opts, nil
 }
 
-// Generate returns count independent passwords from already-resolved options.
-func Generate(opts generator.Options, count int) ([]Result, error) {
-	if count < 1 {
-		return nil, fmt.Errorf("count must be at least 1")
+// Generate streams independent passwords with shared strength metadata.
+func Generate(ctx context.Context, opts generator.Options, count int, emit func(Result) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if err := opts.Validate(); err != nil {
-		return nil, err
-	}
-	results := make([]Result, 0, count)
 	bits := opts.EntropyBits()
 	strength := generator.StrengthLabel(bits)
-	for range count {
-		password, err := opts.Generate()
-		if err != nil {
-			return nil, err
+	return opts.GenerateBatch(count, func(password string) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		results = append(results, Result{
-			Password: password, Length: opts.Length, EntropyBits: bits, Strength: strength,
-		})
-	}
-	return results, nil
+		return emit(Result{Password: password, Length: opts.Length, EntropyBits: bits, Strength: strength})
+	})
 }

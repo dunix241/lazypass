@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"lazypass/internal/config"
@@ -33,25 +32,29 @@ const (
 
 // screen is the single focused primitive and coordinates persistent child views.
 type screen struct {
-	statusSequence        uint64
-	notificationMessages  []*notification.Message
-	statuses              notification.Manager
-	recoveryBusy          bool
-	recoveryStatus        string
-	compactSaveGeneration atomic.Uint64
-	keybindings           keybindingsState
-	vaultPickerViewport   shared.ListViewport
-	vaultActivation       uint64
-	notificationTimer     *time.Timer
-	notificationDeadline  time.Time
-	drawnNotification     *notification.Message
-	loggedNotification    *notification.Message
-	notifications         notification.Manager
-	notificationBounds    []shared.Rect
-	unlock                *unlockPrompt
-	running               bool
-	operationContext      context.Context
-	tasks                 *task.Scheduler
+	statusSequence       uint64
+	notificationMessages []*notification.Message
+	statuses             notification.Manager
+	recoveryBusy         bool
+	recoveryStatus       string
+	preferences          preferenceWrites
+	keybindings          keybindingsState
+	vaultPickerViewport  shared.ListViewport
+	vaultActivation      uint64
+	notificationTimer    *time.Timer
+	notificationDeadline time.Time
+	drawnNotification    *notification.Message
+	loggedNotification   *notification.Message
+	notifications        notification.Manager
+	notificationBounds   []shared.Rect
+	unlock               *unlockPrompt
+	running              bool
+	operationContext     context.Context
+	sessionContext       context.Context
+	sessionCancel        context.CancelFunc
+	sessionLocking       bool
+	lastActivity         time.Time
+	tasks                *task.Scheduler
 	*tview.Box
 	cfg                 config.Config
 	cfgPath             string

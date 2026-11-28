@@ -30,7 +30,7 @@ func TestImportCancellationPreservesConfirmedResults(t *testing.T) {
 		{Path: vault.Path{"first"}},
 		{Path: vault.Path{"second"}},
 	}, nil)
-	if p.created != 1 || !results[0].Created || results[1].Created || results[1].Status != "Canceled; not attempted" {
+	if p.created != 1 || results[0] != ImportCreated || results[1] != ImportNotAttempted {
 		t.Fatal("cancellation lost successful result or continued creating")
 	}
 }

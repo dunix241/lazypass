@@ -48,9 +48,7 @@ func (s *View) HandleKey(event *tcell.EventKey, frame shared.Frame) {
 		s.selected = focusSymbols
 		s.activate()
 	case 'a':
-		if s.deps.OpenStore != nil {
-			s.deps.OpenStore()
-		}
+		s.openStore()
 	case 'E', 'e':
 		s.selected = focusAmbiguous
 		s.activate()

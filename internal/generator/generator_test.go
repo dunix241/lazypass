@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -8,6 +9,37 @@ import (
 func TestDefaultsValid(t *testing.T) {
 	if err := Defaults().Validate(); err != nil {
 		t.Fatalf("defaults must be valid: %v", err)
+	}
+}
+
+func TestCustomAlphabetDeduplicationAndConservativeEntropy(t *testing.T) {
+	o := Options{Length: 4, Symbols: true, SymbolSet: "aaaa"}
+	if o.Pool() != "a" || o.EntropyBits() != 0 {
+		t.Fatal("duplicates inflate entropy")
+	}
+	if got, err := o.Generate(); err != nil || got != "aaaa" {
+		t.Fatal("deduplicated generation failed")
+	}
+	o.SymbolSet = "aabb"
+	if math.Abs(o.EntropyBits()-4) > 1e-9 {
+		t.Fatal("binary alphabet bound incorrect")
+	}
+	o = Options{Length: 4, Upper: true, Lower: true, Numbers: true, Symbols: true, SymbolSet: "A"}
+	want := math.Log2(26) + math.Log2(26) + math.Log2(10)
+	if math.Abs(o.EntropyBits()-want) > 1e-9 {
+		t.Fatal("guaranteed class entropy overestimated")
+	}
+}
+
+func TestCustomAlphabetRejectsUnsafeAndEmptyEffectivePools(t *testing.T) {
+	for _, alphabet := range []string{" ", "a\n", "a\x1b", "a\x00", "é", "\xff", "Il1O0"} {
+		o := Options{Length: 8, Symbols: true, SymbolSet: alphabet, ExcludeAmbiguous: true}
+		if o.Validate() == nil || o.EntropyBits() != 0 {
+			t.Fatal("unsafe/effectively empty alphabet accepted")
+		}
+		if _, err := o.Generate(); err == nil {
+			t.Fatal("unsafe generation accepted")
+		}
 	}
 }
 
@@ -118,6 +150,29 @@ func BenchmarkGenerate(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if _, err := o.Generate(); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// For every supported bound, all outcomes must have the same number of
+// accepted input bytes. Tail bytes must be discarded, not reduced modulo n.
+func TestRandomIndexUniformForAllByteBounds(t *testing.T) {
+	for n := 1; n <= 256; n++ {
+		counts := make([]int, n)
+		for x := range 256 {
+			r := randomBytes{left: 2, buf: [64]byte{0, byte(x)}}
+			j, err := r.index(n)
+			if err != nil || j < 0 || j >= n {
+				t.Fatalf("invalid index for bound %d", n)
+			}
+			if r.left != 0 {
+				counts[j]++
+			}
+		}
+		for _, count := range counts {
+			if count != 256/n {
+				t.Fatalf("biased draw for bound %d", n)
+			}
 		}
 	}
 }

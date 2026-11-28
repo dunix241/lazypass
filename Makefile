@@ -3,7 +3,7 @@ SVC_NAME := lazypass
 REPOSITORY := lazypass
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build run tidy fmt fmt-check shell-fmt shell-fmt-check shell-lint shell-check schema-check test test-cover lint snapshot release
+.PHONY: build run tidy audit-deps fmt fmt-check shell-fmt shell-fmt-check shell-lint shell-check schema-check test test-cover lint snapshot release
 
 build:
 	mkdir -p $(BUILD_DIR)
@@ -14,6 +14,11 @@ run: build
 
 tidy:
 	go mod tidy
+
+audit-deps:
+	go mod tidy -diff
+	go mod verify
+	go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
 fmt:
 	gofmt -w .

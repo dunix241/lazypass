@@ -7,73 +7,22 @@ type entryField struct {
 	secret, multiline bool
 }
 
-var loginFields = []entryField{
-	{"password", "Password", true, false},
-	{"username", "Username", false, false},
-	{"url", "URL", false, false},
-	{"notes", "Notes", false, true},
-	{"authenticator", "Authenticator", true, false},
-}
-
-var cardFields = []entryField{
-	{"cardholderName", "Cardholder", false, false},
-	{"brand", "Brand", false, false},
-	{"number", "Number", true, false},
-	{"expMonth", "Expiry month", false, false},
-	{"expYear", "Expiry year", false, false},
-	{"code", "Security code", true, false},
-	{"notes", "Notes", false, true},
-}
-
-var identityFields = []entryField{
-	{"title", "Title", false, false},
-	{"firstName", "First name", false, false},
-	{"middleName", "Middle name", false, false},
-	{"lastName", "Last name", false, false},
-	{"username", "Username", false, false},
-	{"company", "Company", false, false},
-	{"email", "Email", false, false},
-	{"phone", "Phone", false, false},
-	{"address1", "Address", false, false},
-	{"address2", "Address 2", false, false},
-	{"address3", "Address 3", false, false},
-	{"city", "City", false, false},
-	{"state", "State", false, false},
-	{"postalCode", "Postal code", false, false},
-	{"country", "Country", false, false},
-	{"ssn", "SSN", true, false},
-	{"passportNumber", "Passport", true, false},
-	{"licenseNumber", "License", true, false},
-	{"notes", "Notes", false, true},
-}
-
-var noteFields = []entryField{
-	{"notes", "Note", false, true},
-}
-
-var sshFields = []entryField{
-	{"privateKey", "Private key", true, true},
-	{"publicKey", "Public key", false, true},
-	{"keyFingerprint", "Fingerprint", false, false},
-	{"notes", "Notes", false, true},
-}
+var editorFields = func() map[vault.EntryType][]entryField {
+	fields := make(map[vault.EntryType][]entryField)
+	for _, kind := range vault.AllEntryTypes() {
+		for _, field := range vault.EntryFields(kind) {
+			fields[kind] = append(fields[kind], entryField{field.Key, field.Label, field.Mask, field.Multiline})
+		}
+	}
+	return fields
+}()
 
 func (s *StoreForm) entryFields() []entryField {
-	switch s.entryType {
-	case vault.CardEntry:
-		return cardFields
-	case vault.IdentityEntry:
-		return identityFields
-	case vault.NoteEntry:
-		return noteFields
-	case vault.SSHKeyEntry:
-		return sshFields
-	default:
-		if s.editEntry != nil && s.editEntry.AuthenticatorUnavailable {
-			return loginFields[:len(loginFields)-1]
-		}
-		return loginFields
+	fields := editorFields[s.entryType]
+	if s.entryType == vault.LoginEntry && s.editEntry != nil && s.editEntry.AuthenticatorUnavailable {
+		return fields[:len(fields)-1]
 	}
+	return fields
 }
 
 func (s *StoreForm) directField(key string) *string {
@@ -81,6 +30,9 @@ func (s *StoreForm) directField(key string) *string {
 	case "password":
 		return &s.value
 	case "username":
+		if s.entryType == vault.IdentityEntry {
+			return nil
+		}
 		return &s.username
 	case "url":
 		return &s.url

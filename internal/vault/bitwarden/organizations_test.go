@@ -136,11 +136,6 @@ func TestOrganizationBrowsingAndPreservingEdit(t *testing.T) {
 	if !entries[0].Shared {
 		t.Fatal("shared entry not identified")
 	}
-	for _, entry := range p.metadata.excluded {
-		if entry.Login.Password != "" {
-			t.Fatal("metadata retained password")
-		}
-	}
 	path := vault.Path{"Organizations", "org-id", "group-b", "item-id"}
 	entry, err := p.Read(ctx, path)
 	if err != nil || entry.Password != "fixture" {

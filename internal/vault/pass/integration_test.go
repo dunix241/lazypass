@@ -262,9 +262,14 @@ def cleanup():
   p.terminate();p.wait(timeout=10)
 __import__("atexit").register(cleanup)
 captured=bytearray()
+current_step="startup"
 screen=pyte.Screen(84,24)
 stream=pyte.Stream(screen)
 decoder=codecs.getincrementaldecoder("utf-8")("replace")
+def report_failure(kind,value,tb):
+ sys.stderr.write("Fixture action: "+repr(current_step)+"\nScreen: "+repr("\n".join(screen.display))+"\n")
+ sys.__excepthook__(kind,value,tb)
+sys.excepthook=report_failure
 def drain(delay):
  end=time.time()+delay
  while time.time()<end:
@@ -276,7 +281,7 @@ def wait_ui(expected):
  deadline=time.time()+20
  while time.time()<deadline:
   text="\n".join(screen.display)
-  if expected in text and "Loading entry…" not in text: return
+  if expected in text and "Loading entry…" not in text and "Preparing deletion…" not in text: return
   drain(.05)
  raise AssertionError("UI did not reach "+repr(expected)+": "+repr("\n".join(screen.display)))
 def mouse_text(label, double=False):
@@ -290,6 +295,7 @@ def mouse_text(label, double=False):
  raise AssertionError("mouse target missing: "+label)
 wait_ui("No entries in this folder." if not os.path.isdir(os.path.join(os.environ["PASSWORD_STORE_DIR"],"hello")) else "hello/")
 for key in sys.argv[3].split("|"):
+ current_step=key
  if key.startswith("WAITUI:"):
   wait_ui(key[len("WAITUI:"):])
  elif key.startswith("CLICK:"):

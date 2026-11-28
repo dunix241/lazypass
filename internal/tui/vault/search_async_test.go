@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
+	"lazypass/internal/tui/shared"
 	"lazypass/internal/vault"
 	"lazypass/internal/vault/service"
 )
@@ -17,11 +18,17 @@ type slowSearchVault struct {
 	canceled chan struct{}
 }
 
+func queuedSearch(updates chan<- func()) shared.OperationRunner {
+	return func(work func(context.Context) error, done func(error)) {
+		go func() { err := work(context.Background()); updates <- func() { done(err) } }()
+	}
+}
+
 func TestTraversalPreservesPartialResultsOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &cancelSearchVault{cancel: cancel}
 	initial := []vault.Node{{Name: "folder", Path: vault.Path{"folder"}, Kind: vault.FolderNode}, {Name: "entry", Path: vault.Path{"entry"}, Kind: vault.EntryNode}}
-	results, partial := collectSearchNodes(ctx, service.Service{Provider: p}, nil, initial)
+	results, _, partial := collectSearchNodes(ctx, service.Service{Provider: p}, nil, initial)
 	if !partial || len(results) != 2 {
 		t.Fatalf("partial results lost: %v %t", results, partial)
 	}
@@ -52,6 +59,7 @@ func TestSearchDoesNotBlockInputAndCancels(t *testing.T) {
 	updates := make(chan func(), 1)
 	v := New(Dependencies{Service: service.Service{Provider: p}, Dispatch: func(_ context.Context, fn func()) { updates <- fn }})
 	v.Refresh()
+	v.deps.RunOperation = queuedSearch(updates)
 	key(v, tcell.KeyRune, '/')
 	select {
 	case <-p.started:
@@ -75,6 +83,7 @@ func TestSearchDiscardsQueuedResultsAfterEscape(t *testing.T) {
 	p := &memoryVault{nodes: map[string][]vault.Node{"": {{Name: "test", Path: vault.Path{"test"}, Kind: vault.EntryNode}}}}
 	v := New(Dependencies{Service: service.Service{Provider: p}, Dispatch: func(_ context.Context, fn func()) { updates <- fn }})
 	v.Refresh()
+	v.deps.RunOperation = queuedSearch(updates)
 	key(v, tcell.KeyRune, '/')
 	var update func()
 	select {

@@ -28,10 +28,9 @@ func (s *Panel) pickerWindow(r shared.Rect) (matches []int, y, start, end int) {
 }
 
 func (s *Panel) previewTheme(name string) bool {
-	p, err := theme.Load(name)
-	if err != nil {
-		debug.Failure("theme preview load", debug.Invalid)
-		s.error = fmt.Sprintf("Cannot load %s: %v", name, err)
+	p, ok := s.palettes[name]
+	if !ok {
+		s.error = fmt.Sprintf("Cannot load %s; check its theme file", name)
 		return false
 	}
 	colors, err := shared.NewPalette(p)

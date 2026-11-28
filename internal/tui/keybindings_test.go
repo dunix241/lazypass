@@ -71,11 +71,13 @@ func TestConfigSavePreservesPendingCompactPreference(t *testing.T) {
 	if err := a.screen.saveOptions(a.screen.generator.Options()); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a toggle whose background save has not run yet.
-	a.screen.cfg.Compact = true
+	// Queue a toggle before the next generator-options write.
+	a.screen.running = true
+	a.screen.toggleCompact()
 	if err := a.screen.saveOptions(a.screen.generator.Options()); err != nil {
 		t.Fatal(err)
 	}
+	a.screen.preferences.wg.Wait()
 	loaded, err := config.Load(path)
 	if err != nil || !loaded.Compact || !a.screen.cfg.Compact {
 		t.Fatal("config update reverted pending compact preference")
